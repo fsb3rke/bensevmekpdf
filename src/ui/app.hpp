@@ -3,13 +3,28 @@
 
 #pragma once
 
+#include "core/pdf_engine.hpp"
+
+#include <array>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct GLFWwindow;
 
 namespace ui {
+
+enum class ActiveTool {
+    Merge = 0,
+    Permissions = 1,
+    Metadata = 2
+};
+
+struct EditableMetaRow {
+    std::array<char, 64> key{};
+    std::array<char, 512> value{};
+};
 
 class App {
 public:
@@ -24,14 +39,37 @@ public:
 
 private:
     void render_frame();
-    void render_merge_view();
-    void on_files_dropped(int count, const char** paths);
+    void render_merge_tab();
+    void render_permissions_tab();
+    void render_metadata_tab();
 
+    void load_permission_target(const std::filesystem::path& path);
+    void load_metadata_target(const std::filesystem::path& path);
+
+    void set_status(std::string msg, bool is_error = false);
+    void on_files_dropped(int count, const char** paths);
     static void drop_callback(GLFWwindow* window, int count, const char** paths);
 
     GLFWwindow* window_ = nullptr;
-    std::vector<std::filesystem::path> files_;
-    char output_filename_[256] = "merged.pdf";
+    ActiveTool active_tool_ = ActiveTool::Merge;
+
+    // Merge state
+    std::vector<std::filesystem::path> merge_files_;
+    char merge_output_name_[256] = "merged.pdf";
+
+    // Permissions state
+    std::filesystem::path perm_target_;
+    pdf::PermissionInfo perm_info_{};
+    bool perm_loaded_ = false;
+    char perm_password_[128] = "";
+
+    // Metadata state
+    std::filesystem::path meta_target_;
+    std::vector<EditableMetaRow> meta_rows_;
+    char meta_password_[128] = "";
+    char new_meta_key_[64] = "";
+
+    // Shared status bar
     std::string status_message_ = "PDF dosyalarini pencereye surukleyin.";
     bool status_is_error_ = false;
 };
