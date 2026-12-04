@@ -1,0 +1,12 @@
+{
+  "name": "bensevmekpdf",
+  "version-string": "0.1.0",
+  "dependencies": [
+    "qpdf",
+    "glfw3",
+    {
+      "name": "imgui",
+      "features": ["glfw-binding", "opengl3-binding", "docking-experimental"]
+    }
+  ]
+}
