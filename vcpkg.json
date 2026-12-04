@@ -1,6 +1,7 @@
 {
   "name": "bensevmekpdf",
   "version-string": "0.1.0",
+  "builtin-baseline": "e847a87ca2cf996c461f2c9d58f7ed0c53872649",
   "dependencies": [
     "qpdf",
     "glfw3",
