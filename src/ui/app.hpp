@@ -1,3 +1,6 @@
+// Author: fsb3rke
+// 04/12/2026
+
 #pragma once
 
 #include <filesystem>
