@@ -43,3 +43,7 @@ target_link_libraries(bensevmekpdf PRIVATE
 if(APPLE)
     target_compile_definitions(bensevmekpdf PRIVATE GL_SILENCE_DEPRECATION)
 endif()
+
+if(WIN32)
+    target_compile_definitions(bensevmekpdf PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()

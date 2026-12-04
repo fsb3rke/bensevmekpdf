@@ -1,6 +1,15 @@
 // Author: fsb3rke
 // 04/12/2026
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#endif
+
 #include "ui/app.hpp"
 #include "i18n/locale.hpp"
 
