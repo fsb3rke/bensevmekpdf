@@ -34,8 +34,27 @@ struct DocumentMetadata {
 
 class Engine {
 public:
+    static OperationResult get_page_count(const std::filesystem::path& input,
+                                          int& out_count,
+                                          const std::string& password = "");
+
+    static OperationResult parse_page_ranges(const std::string& range_spec,
+                                             int total_pages,
+                                             std::vector<int>& out_zero_based_indices);
+
     static OperationResult merge(const std::vector<std::filesystem::path>& inputs,
                                  const std::filesystem::path& output);
+
+    static OperationResult extract_pages(const std::filesystem::path& input,
+                                         const std::filesystem::path& output,
+                                         const std::string& range_spec,
+                                         const std::string& password = "");
+
+    static OperationResult rotate_pages(const std::filesystem::path& input,
+                                        const std::filesystem::path& output,
+                                        const std::string& range_spec,
+                                        int angle_degrees,
+                                        const std::string& password = "");
 
     static OperationResult inspect_permissions(const std::filesystem::path& input,
                                                PermissionInfo& out_info,
