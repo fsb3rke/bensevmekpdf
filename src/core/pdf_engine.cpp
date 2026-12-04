@@ -4,24 +4,28 @@
 #include "core/pdf_engine.hpp"
 
 #include <qpdf/QPDF.hh>
-#include <qpdf/QPDFExc.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/QPDFWriter.hh>
+#include <qpdf/QUtil.hh>
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <exception>
-#include <numeric>
+#include <memory>
+#include <set>
 #include <sstream>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
 
 namespace {
 
-constexpr std::array<const char*, 6> kStandardMetaKeys = {
-    "Title", "Author", "Subject", "Keywords", "Creator", "Producer"
-};
+std::string to_utf8_path(const fs::path& p) {
+    return p.u8string();
+}
 
 std::string trim(const std::string& s) {
     size_t start = 0;
@@ -35,348 +39,390 @@ std::string trim(const std::string& s) {
     return s.substr(start, end - start);
 }
 
-bool parse_positive_int(const std::string& s, int& out_val) {
-    if (s.empty()) return false;
-    for (unsigned char c : s) {
-        if (!std::isdigit(c)) return false;
-    }
-    try {
-        out_val = std::stoi(s);
-        return out_val > 0;
-    } catch (...) {
+bool parse_page_ranges(const std::string& spec, int total_pages, std::vector<int>& out_indices, std::string& err) {
+    out_indices.clear();
+    if (total_pages <= 0) {
+        err = "PDF belgesinde geçerli sayfa bulunamadı.";
         return false;
     }
+
+    const std::string cleaned = trim(spec);
+    if (cleaned.empty()) {
+        out_indices.reserve(static_cast<size_t>(total_pages));
+        for (int i = 0; i < total_pages; ++i) {
+            out_indices.push_back(i);
+        }
+        return true;
+    }
+
+    std::set<int> unique_pages;
+    std::stringstream ss(cleaned);
+    std::string token;
+
+    while (std::getline(ss, token, ',')) {
+        token = trim(token);
+        if (token.empty()) continue;
+
+        const size_t dash = token.find('-');
+        try {
+            if (dash == std::string::npos) {
+                int page_num = std::stoi(token);
+                if (page_num < 1 || page_num > total_pages) {
+                    err = "Sayfa aralığı belge sınırlarının dışında (1-" + std::to_string(total_pages) + ").";
+                    return false;
+                }
+                unique_pages.insert(page_num - 1);
+            } else {
+                const std::string lhs = trim(token.substr(0, dash));
+                const std::string rhs = trim(token.substr(dash + 1));
+                if (lhs.empty() || rhs.empty()) {
+                    err = "Geçersiz sayfa aralığı biçimi: " + token;
+                    return false;
+                }
+                int start_page = std::stoi(lhs);
+                int end_page = std::stoi(rhs);
+                if (start_page > end_page || start_page < 1 || end_page > total_pages) {
+                    err = "Geçersiz sayfa aralığı (" + token + "). Geçerli aralık: 1-" + std::to_string(total_pages);
+                    return false;
+                }
+                for (int p = start_page; p <= end_page; ++p) {
+                    unique_pages.insert(p - 1);
+                }
+            }
+        } catch (const std::exception&) {
+            err = "Sayfa aralığı çözümlenemedi: " + token;
+            return false;
+        }
+    }
+
+    if (unique_pages.empty()) {
+        err = "İşlenecek geçerli sayfa seçilmedi.";
+        return false;
+    }
+
+    out_indices.assign(unique_pages.begin(), unique_pages.end());
+    return true;
+}
+
+bool validate_input_file(const fs::path& input_path, std::string& err) {
+    std::error_code ec;
+    if (input_path.empty() || !fs::exists(input_path, ec) || !fs::is_regular_file(input_path, ec)) {
+        err = "Girdi dosyası bulunamadı: " + to_utf8_path(input_path);
+        return false;
+    }
+    return true;
+}
+
+bool validate_output_parent(const fs::path& output_path, std::string& err) {
+    if (output_path.empty()) {
+        err = "Çıktı dosya yolu belirtilmedi.";
+        return false;
+    }
+    const fs::path parent = output_path.parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        if (!fs::exists(parent, ec) || !fs::is_directory(parent, ec)) {
+            err = "Hedef klasör bulunamadı: " + to_utf8_path(parent);
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
 
 namespace pdf {
 
-OperationResult Engine::get_page_count(const std::filesystem::path& input,
-                                       int& out_count,
-                                       const std::string& password) {
-    if (!std::filesystem::exists(input)) {
-        return OperationResult::failure("Dosya bulunamadi.");
-    }
-
-    try {
-        QPDF doc;
-        doc.processFile(input.string().c_str(), password.empty() ? nullptr : password.c_str());
-        QPDFPageDocumentHelper page_doc(doc);
-        out_count = static_cast<int>(page_doc.getAllPages().size());
-        return OperationResult::success();
-    } catch (const std::exception& ex) {
-        return OperationResult::failure(ex.what());
-    }
-}
-
-OperationResult Engine::parse_page_ranges(const std::string& range_spec,
-                                          int total_pages,
-                                          std::vector<int>& out_zero_based_indices) {
-    out_zero_based_indices.clear();
-    if (total_pages <= 0) {
-        return OperationResult::failure("PDF icinde gecerli sayfa bulunamadi.");
-    }
-
-    const std::string cleaned = trim(range_spec);
-    if (cleaned.empty()) {
-        out_zero_based_indices.resize(static_cast<size_t>(total_pages));
-        std::iota(out_zero_based_indices.begin(), out_zero_based_indices.end(), 0);
-        return OperationResult::success();
-    }
-
-    std::stringstream ss(cleaned);
-    std::string token;
-    while (std::getline(ss, token, ',')) {
-        token = trim(token);
-        if (token.empty()) {
-            return OperationResult::failure("Gecersiz virgul kullanimi.");
-        }
-
-        const size_t dash_pos = token.find('-');
-        if (dash_pos == std::string::npos) {
-            int page_num = 0;
-            if (!parse_positive_int(token, page_num)) {
-                return OperationResult::failure("Gecersiz sayfa numarasi: " + token);
-            }
-            if (page_num > total_pages) {
-                return OperationResult::failure("Sayfa sinir disinda (" + token + " / " + std::to_string(total_pages) + ").");
-            }
-            out_zero_based_indices.push_back(page_num - 1);
-        } else {
-            const std::string left = trim(token.substr(0, dash_pos));
-            const std::string right = trim(token.substr(dash_pos + 1));
-
-            int start_page = 0;
-            int end_page = 0;
-            if (!parse_positive_int(left, start_page) || !parse_positive_int(right, end_page)) {
-                return OperationResult::failure("Gecersiz sayfa araligi: " + token);
-            }
-            if (start_page > end_page) {
-                return OperationResult::failure("Baslangic sayfasi bitisten buyuk olamaz: " + token);
-            }
-            if (end_page > total_pages) {
-                return OperationResult::failure("Aralik toplam sayfa sayisini asiyor: " + token);
-            }
-
-            for (int p = start_page; p <= end_page; ++p) {
-                out_zero_based_indices.push_back(p - 1);
-            }
-        }
-    }
-
-    if (out_zero_based_indices.empty()) {
-        return OperationResult::failure("Secili sayfa bulunamadi.");
-    }
-
-    return OperationResult::success();
-}
-
-OperationResult Engine::merge(const std::vector<std::filesystem::path>& inputs,
-                              const std::filesystem::path& output) {
+OperationResult Engine::merge(const std::vector<fs::path>& inputs, const fs::path& output_path) {
     if (inputs.size() < 2) {
-        return OperationResult::failure("Birlestirme icin en az iki PDF dosyasi gerekli.");
+        return {false, "Birleştirme için en az 2 PDF dosyası gereklidir."};
+    }
+
+    std::string err;
+    if (!validate_output_parent(output_path, err)) {
+        return {false, err};
+    }
+
+    for (const auto& in_path : inputs) {
+        if (!validate_input_file(in_path, err)) {
+            return {false, err};
+        }
     }
 
     try {
-        QPDF target;
-        target.emptyPDF();
-        QPDFPageDocumentHelper target_doc(target);
+        QPDF out_pdf;
+        out_pdf.emptyPDF();
+        QPDFPageDocumentHelper out_dh(out_pdf);
 
-        for (const auto& path : inputs) {
-            if (!std::filesystem::exists(path)) {
-                return OperationResult::failure("Dosya bulunamadi: " + path.filename().string());
+        std::vector<std::unique_ptr<QPDF>> source_docs;
+        source_docs.reserve(inputs.size());
+
+        for (const auto& in_path : inputs) {
+            auto src = std::make_unique<QPDF>();
+            const std::string in_utf8 = to_utf8_path(in_path);
+            src->processFile(in_utf8.c_str());
+
+            QPDFPageDocumentHelper src_dh(*src);
+            for (auto& page : src_dh.getAllPages()) {
+                out_dh.addPage(page, false);
             }
-
-            QPDF source;
-            source.processFile(path.string().c_str());
-            QPDFPageDocumentHelper source_doc(source);
-
-            for (auto& page : source_doc.getAllPages()) {
-                target_doc.addPage(page, false);
-            }
+            source_docs.push_back(std::move(src));
         }
 
-        QPDFWriter writer(target, output.string().c_str());
+        const std::string out_utf8 = to_utf8_path(output_path);
+        QPDFWriter writer(out_pdf, out_utf8.c_str());
+        writer.setObjectStreamMode(qpdf_o_generate);
         writer.write();
-        return OperationResult::success();
 
+        return {true, {}};
     } catch (const std::exception& ex) {
-        return OperationResult::failure(ex.what());
+        return {false, ex.what()};
     }
 }
 
-OperationResult Engine::extract_pages(const std::filesystem::path& input,
-                                      const std::filesystem::path& output,
+OperationResult Engine::extract_pages(const fs::path& input_path,
+                                      const fs::path& output_path,
                                       const std::string& range_spec,
                                       const std::string& password) {
-    if (!std::filesystem::exists(input)) {
-        return OperationResult::failure("Dosya bulunamadi.");
+    std::string err;
+    if (!validate_input_file(input_path, err) || !validate_output_parent(output_path, err)) {
+        return {false, err};
     }
 
     try {
-        QPDF source;
-        source.processFile(input.string().c_str(), password.empty() ? nullptr : password.c_str());
-        QPDFPageDocumentHelper source_doc(source);
-        auto pages = source_doc.getAllPages();
+        QPDF in_pdf;
+        const std::string in_utf8 = to_utf8_path(input_path);
+        in_pdf.processFile(in_utf8.c_str(), password.empty() ? nullptr : password.c_str());
 
-        std::vector<int> indices;
-        const auto parse_res = parse_page_ranges(range_spec, static_cast<int>(pages.size()), indices);
-        if (!parse_res.ok) {
-            return parse_res;
+        QPDFPageDocumentHelper in_dh(in_pdf);
+        auto all_pages = in_dh.getAllPages();
+
+        std::vector<int> selected_indices;
+        if (!::parse_page_ranges(range_spec, static_cast<int>(all_pages.size()), selected_indices, err)) {
+            return {false, err};
         }
 
-        QPDF target;
-        target.emptyPDF();
-        QPDFPageDocumentHelper target_doc(target);
+        QPDF out_pdf;
+        out_pdf.emptyPDF();
+        QPDFPageDocumentHelper out_dh(out_pdf);
 
-        for (int idx : indices) {
-            target_doc.addPage(pages[static_cast<size_t>(idx)], false);
+        for (int idx : selected_indices) {
+            out_dh.addPage(all_pages[static_cast<size_t>(idx)], false);
         }
 
-        QPDFWriter writer(target, output.string().c_str());
+        const std::string out_utf8 = to_utf8_path(output_path);
+        QPDFWriter writer(out_pdf, out_utf8.c_str());
+        writer.setObjectStreamMode(qpdf_o_generate);
         writer.write();
-        return OperationResult::success();
 
+        return {true, {}};
     } catch (const std::exception& ex) {
-        return OperationResult::failure(ex.what());
+        return {false, ex.what()};
     }
 }
 
-OperationResult Engine::rotate_pages(const std::filesystem::path& input,
-                                     const std::filesystem::path& output,
+OperationResult Engine::rotate_pages(const fs::path& input_path,
+                                     const fs::path& output_path,
                                      const std::string& range_spec,
                                      int angle_degrees,
                                      const std::string& password) {
-    if (!std::filesystem::exists(input)) {
-        return OperationResult::failure("Dosya bulunamadi.");
-    }
-    if (angle_degrees % 90 != 0) {
-        return OperationResult::failure("Dondurme acisi 90 derecenin kati olmalidir.");
+    std::string err;
+    if (!validate_input_file(input_path, err) || !validate_output_parent(output_path, err)) {
+        return {false, err};
     }
 
     try {
-        QPDF doc;
-        doc.processFile(input.string().c_str(), password.empty() ? nullptr : password.c_str());
-        QPDFPageDocumentHelper page_doc(doc);
-        auto pages = page_doc.getAllPages();
+        QPDF pdf;
+        const std::string in_utf8 = to_utf8_path(input_path);
+        pdf.processFile(in_utf8.c_str(), password.empty() ? nullptr : password.c_str());
 
-        std::vector<int> indices;
-        const auto parse_res = parse_page_ranges(range_spec, static_cast<int>(pages.size()), indices);
-        if (!parse_res.ok) {
-            return parse_res;
+        QPDFPageDocumentHelper dh(pdf);
+        auto all_pages = dh.getAllPages();
+
+        std::vector<int> selected_indices;
+        if (!::parse_page_ranges(range_spec, static_cast<int>(all_pages.size()), selected_indices, err)) {
+            return {false, err};
         }
 
-        for (int idx : indices) {
-            pages[static_cast<size_t>(idx)].rotatePage(angle_degrees, true);
+        for (int idx : selected_indices) {
+            all_pages[static_cast<size_t>(idx)].rotatePage(angle_degrees, true);
         }
 
-        QPDFWriter writer(doc, output.string().c_str());
-        writer.write();
-        return OperationResult::success();
-
-    } catch (const std::exception& ex) {
-        return OperationResult::failure(ex.what());
-    }
-}
-
-OperationResult Engine::inspect_permissions(const std::filesystem::path& input,
-                                            PermissionInfo& out_info,
-                                            const std::string& password) {
-    if (!std::filesystem::exists(input)) {
-        return OperationResult::failure("Dosya bulunamadi.");
-    }
-
-    try {
-        QPDF doc;
-        doc.processFile(input.string().c_str(), password.empty() ? nullptr : password.c_str());
-
-        out_info = PermissionInfo{};
-        out_info.is_encrypted = doc.isEncrypted();
-        if (out_info.is_encrypted) {
-            out_info.allow_print = doc.allowPrintHighRes() || doc.allowPrintLowRes();
-            out_info.allow_modify = doc.allowModifyAll();
-            out_info.allow_extract = doc.allowExtractAll();
-            out_info.allow_annotate = doc.allowModifyAnnotation();
-            out_info.allow_assemble = doc.allowModifyAssembly();
-        }
-        return OperationResult::success();
-
-    } catch (const QPDFExc& ex) {
-        if (ex.getErrorCode() == qpdf_e_password) {
-            out_info = PermissionInfo{};
-            out_info.is_encrypted = true;
-            out_info.user_password_required = true;
-            return OperationResult::failure("Dosya acilis sifresi gerektiriyor.");
-        }
-        return OperationResult::failure(ex.what());
-    } catch (const std::exception& ex) {
-        return OperationResult::failure(ex.what());
-    }
-}
-
-OperationResult Engine::strip_restrictions(const std::filesystem::path& input,
-                                           const std::filesystem::path& output,
-                                           const std::string& password) {
-    if (!std::filesystem::exists(input)) {
-        return OperationResult::failure("Dosya bulunamadi.");
-    }
-
-    try {
-        QPDF doc;
-        doc.processFile(input.string().c_str(), password.empty() ? nullptr : password.c_str());
-
-        QPDFWriter writer(doc, output.string().c_str());
+        const std::string out_utf8 = to_utf8_path(output_path);
+        QPDFWriter writer(pdf, out_utf8.c_str());
         writer.setPreserveEncryption(false);
         writer.write();
-        return OperationResult::success();
 
+        return {true, {}};
     } catch (const std::exception& ex) {
-        return OperationResult::failure(ex.what());
+        return {false, ex.what()};
     }
 }
 
-OperationResult Engine::read_metadata(const std::filesystem::path& input,
-                                      DocumentMetadata& out_meta,
-                                      const std::string& password) {
-    if (!std::filesystem::exists(input)) {
-        return OperationResult::failure("Dosya bulunamadi.");
+OperationResult Engine::get_page_count(const fs::path& input_path,
+                                       int& out_page_count,
+                                       const std::string& password) {
+    out_page_count = 0;
+    std::string err;
+    if (!validate_input_file(input_path, err)) {
+        return {false, err};
     }
 
     try {
-        QPDF doc;
-        doc.processFile(input.string().c_str(), password.empty() ? nullptr : password.c_str());
+        QPDF pdf;
+        const std::string in_utf8 = to_utf8_path(input_path);
+        pdf.processFile(in_utf8.c_str(), password.empty() ? nullptr : password.c_str());
 
-        out_meta.entries.clear();
-        QPDFObjectHandle trailer = doc.getTrailer();
+        QPDFPageDocumentHelper dh(pdf);
+        out_page_count = static_cast<int>(dh.getAllPages().size());
+        return {true, {}};
+    } catch (const std::exception& ex) {
+        return {false, ex.what()};
+    }
+}
+
+OperationResult Engine::inspect_permissions(const fs::path& input_path,
+                                            PermissionInfo& out_info,
+                                            const std::string& password) {
+    out_info = PermissionInfo{};
+    std::string err;
+    if (!validate_input_file(input_path, err)) {
+        return {false, err};
+    }
+
+    try {
+        QPDF pdf;
+        const std::string in_utf8 = to_utf8_path(input_path);
+        pdf.processFile(in_utf8.c_str(), password.empty() ? nullptr : password.c_str());
+
+        out_info.is_encrypted = pdf.isEncrypted();
+        if (!out_info.is_encrypted) {
+            out_info.allow_print = true;
+            out_info.allow_modify = true;
+            out_info.allow_annotate = true;
+            out_info.allow_extract = true;
+            out_info.allow_assemble = true;
+        } else {
+            out_info.allow_print = pdf.allowPrintHighRes() || pdf.allowPrintLowRes();
+            out_info.allow_modify = pdf.allowModifyAll();
+            out_info.allow_annotate = pdf.allowModifyAnnotation();
+            out_info.allow_extract = pdf.allowExtractAll();
+            out_info.allow_assemble = pdf.allowModifyAssembly();
+        }
+        return {true, {}};
+    } catch (const std::exception& ex) {
+        return {false, ex.what()};
+    }
+}
+
+OperationResult Engine::strip_restrictions(const fs::path& input_path,
+                                           const fs::path& output_path,
+                                           const std::string& password) {
+    std::string err;
+    if (!validate_input_file(input_path, err) || !validate_output_parent(output_path, err)) {
+        return {false, err};
+    }
+
+    try {
+        QPDF pdf;
+        const std::string in_utf8 = to_utf8_path(input_path);
+        pdf.processFile(in_utf8.c_str(), password.empty() ? nullptr : password.c_str());
+
+        const std::string out_utf8 = to_utf8_path(output_path);
+        QPDFWriter writer(pdf, out_utf8.c_str());
+        writer.setPreserveEncryption(false);
+        writer.write();
+
+        return {true, {}};
+    } catch (const std::exception& ex) {
+        return {false, ex.what()};
+    }
+}
+
+OperationResult Engine::read_metadata(const fs::path& input_path,
+                                      DocumentMetadata& out_meta,
+                                      const std::string& password) {
+    out_meta.entries.clear();
+    std::string err;
+    if (!validate_input_file(input_path, err)) {
+        return {false, err};
+    }
+
+    try {
+        QPDF pdf;
+        const std::string in_utf8 = to_utf8_path(input_path);
+        pdf.processFile(in_utf8.c_str(), password.empty() ? nullptr : password.c_str());
+
+        QPDFObjectHandle trailer = pdf.getTrailer();
         QPDFObjectHandle info = trailer.getKey("/Info");
 
-        for (const char* key : kStandardMetaKeys) {
-            std::string pdf_key = std::string("/") + key;
+        const std::vector<std::string> standard_keys = {
+            "Title", "Author", "Subject", "Keywords", "Creator", "Producer"
+        };
+
+        std::set<std::string> seen;
+        for (const auto& k : standard_keys) {
             std::string val;
-            if (info.isDictionary() && info.hasKey(pdf_key)) {
-                QPDFObjectHandle item = info.getKey(pdf_key);
+            if (info.isDictionary() && info.hasKey("/" + k)) {
+                QPDFObjectHandle item = info.getKey("/" + k);
                 if (item.isString()) {
                     val = item.getUTF8Value();
                 }
             }
-            out_meta.entries.emplace_back(key, std::move(val));
+            out_meta.entries.emplace_back(k, val);
+            seen.insert(k);
         }
 
         if (info.isDictionary()) {
             for (const auto& raw_key : info.getKeys()) {
-                std::string clean_key = raw_key.substr(1);
-                bool is_standard = std::find(kStandardMetaKeys.begin(), kStandardMetaKeys.end(), clean_key) != kStandardMetaKeys.end();
-                if (!is_standard && info.getKey(raw_key).isString()) {
-                    out_meta.entries.emplace_back(clean_key, info.getKey(raw_key).getUTF8Value());
+                std::string clean_key = (!raw_key.empty() && raw_key[0] == '/') ? raw_key.substr(1) : raw_key;
+                if (seen.count(clean_key)) continue;
+
+                QPDFObjectHandle item = info.getKey(raw_key);
+                if (item.isString()) {
+                    out_meta.entries.emplace_back(clean_key, item.getUTF8Value());
                 }
             }
         }
 
-        return OperationResult::success();
-
+        return {true, {}};
     } catch (const std::exception& ex) {
-        return OperationResult::failure(ex.what());
+        return {false, ex.what()};
     }
 }
 
-OperationResult Engine::write_metadata(const std::filesystem::path& input,
-                                       const std::filesystem::path& output,
+OperationResult Engine::write_metadata(const fs::path& input_path,
+                                       const fs::path& output_path,
                                        const DocumentMetadata& meta,
                                        const std::string& password) {
-    if (!std::filesystem::exists(input)) {
-        return OperationResult::failure("Dosya bulunamadi.");
+    std::string err;
+    if (!validate_input_file(input_path, err) || !validate_output_parent(output_path, err)) {
+        return {false, err};
     }
 
     try {
-        QPDF doc;
-        doc.processFile(input.string().c_str(), password.empty() ? nullptr : password.c_str());
+        QPDF pdf;
+        const std::string in_utf8 = to_utf8_path(input_path);
+        pdf.processFile(in_utf8.c_str(), password.empty() ? nullptr : password.c_str());
 
-        QPDFObjectHandle trailer = doc.getTrailer();
-        QPDFObjectHandle info = trailer.getKey("/Info");
-        if (!info.isDictionary()) {
-            info = doc.makeIndirectObject(QPDFObjectHandle::newDictionary());
-            trailer.replaceKey("/Info", info);
+        QPDFObjectHandle info = QPDFObjectHandle::newDictionary();
+        for (const auto& [k, v] : meta.entries) {
+            const std::string key_name = trim(k);
+            if (key_name.empty()) continue;
+            const std::string pdf_key = (key_name[0] == '/') ? key_name : ("/" + key_name);
+            info.replaceKey(pdf_key, QPDFObjectHandle::newUnicodeString(v));
         }
 
-        for (const auto& [key, val] : meta.entries) {
-            if (key.empty()) {
-                continue;
-            }
-            std::string pdf_key = "/" + key;
-            if (val.empty()) {
-                info.removeKey(pdf_key);
-            } else {
-                info.replaceKey(pdf_key, QPDFObjectHandle::newUnicodeString(val));
-            }
-        }
+        pdf.getTrailer().replaceKey("/Info", pdf.makeIndirectObject(info));
 
-        QPDFWriter writer(doc, output.string().c_str());
+        const std::string out_utf8 = to_utf8_path(output_path);
+        QPDFWriter writer(pdf, out_utf8.c_str());
+        writer.setPreserveEncryption(false);
         writer.write();
-        return OperationResult::success();
 
+        return {true, {}};
     } catch (const std::exception& ex) {
-        return OperationResult::failure(ex.what());
+        return {false, ex.what()};
     }
 }
 
