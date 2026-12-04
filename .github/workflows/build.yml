@@ -26,7 +26,7 @@ jobs:
           - os: windows-latest
             triplet: x64-windows
             artifact_name: bensevmekpdf-windows-x64
-            binary_path: build/Release/bensevmekpdf.exe
+            binary_path: build/bensevmekpdf.exe
 
     env:
       VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
@@ -45,9 +45,8 @@ jobs:
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
         with:
-          vcpkgGitCommitId: "2024.11.16"
           vcpkgDirectory: "${{ github.workspace }}/vcpkg"
-          doNotRunVcpkgInstall: true
+          runVcpkgInstall: false
 
       - name: Install Ninja (Windows)
         if: runner.os == 'Windows'
