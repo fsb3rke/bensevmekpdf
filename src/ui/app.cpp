@@ -13,12 +13,14 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
 #if defined(_MSC_VER)
 #pragma warning(push)
-#pragma warning(disable : 4996) // fs::u8path C++20 deprecation uyarisini sustur
+#pragma warning(disable : 4996)
 #endif
 
 namespace fs = std::filesystem;
@@ -97,6 +99,9 @@ void draw_permission_row(const char* label, bool allowed) {
 namespace ui {
 
 App::~App() {
+    if (active_future_ && active_future_->valid()) {
+        active_future_->wait();
+    }
     if (window_) {
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
@@ -150,9 +155,45 @@ bool App::init() {
 
 void App::run() {
     while (!glfwWindowShouldClose(window_)) {
-        glfwPollEvents();
+        if (is_busy()) {
+            glfwWaitEventsTimeout(0.016);
+        } else {
+            glfwPollEvents();
+        }
+        poll_active_task();
         render_frame();
     }
+}
+
+bool App::is_busy() const {
+    return active_future_.has_value();
+}
+
+void App::poll_active_task() {
+    if (!active_future_ || !active_future_->valid()) {
+        return;
+    }
+
+    if (active_future_->wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+        TaskOutcome outcome = active_future_->get();
+        auto completion = std::move(active_completion_);
+        active_future_.reset();
+        active_completion_ = nullptr;
+
+        if (completion) {
+            completion(std::move(outcome));
+        }
+    }
+}
+
+void App::launch_task(std::function<TaskOutcome()> worker,
+                      std::function<void(TaskOutcome&&)> on_complete) {
+    if (is_busy()) {
+        return;
+    }
+    set_status(Strings::get(Key::StatusProcessing), false);
+    active_completion_ = std::move(on_complete);
+    active_future_ = std::async(std::launch::async, std::move(worker));
 }
 
 void App::render_frame() {
@@ -170,6 +211,9 @@ void App::render_frame() {
         ImGuiWindowFlags_NoBringToFrontOnFocus;
 
     ImGui::Begin("Workspace", nullptr, host_flags);
+
+    const bool busy = is_busy();
+    ImGui::BeginDisabled(busy);
 
     const bool is_tr = (Strings::current_language() == Lang::Tr);
     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 95.0f);
@@ -204,9 +248,16 @@ void App::render_frame() {
         ImGui::EndTabBar();
     }
 
-    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 34.0f);
+    ImGui::EndDisabled();
+
+    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - 36.0f);
     ImGui::Separator();
-    if (status_is_error_) {
+    if (busy) {
+        ImGui::TextColored(ImVec4(0.40f, 0.75f, 0.98f, 1.0f), "%s", status_message_.c_str());
+        ImGui::SameLine(ImGui::GetWindowWidth() - 215.0f);
+        const float pulse = static_cast<float>(0.5 * (1.0 + std::sin(ImGui::GetTime() * 4.5)));
+        ImGui::ProgressBar(pulse, ImVec2(200.0f, 18.0f), "");
+    } else if (status_is_error_) {
         ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1.0f), "%s", status_message_.c_str());
     } else {
         ImGui::TextDisabled("%s", status_message_.c_str());
@@ -278,12 +329,23 @@ void App::render_merge_tab() {
     if (ImGui::Button(Strings::get(Key::MergeAction), ImVec2(210.0f, 0.0f))) {
         const fs::path default_out = merge_files_.front().parent_path() / utf8_to_path("merged.pdf");
         if (auto out_path = prompt_save_pdf(default_out)) {
-            const auto res = pdf::Engine::merge(merge_files_, *out_path);
-            if (res.ok) {
-                set_status(Strings::format(Key::MergeSavedFmt, path_to_utf8(*out_path).c_str()));
-            } else {
-                set_status(res.error, true);
-            }
+            auto inputs_copy = merge_files_;
+            fs::path target_out = *out_path;
+            launch_task(
+                [inputs = std::move(inputs_copy), out = std::move(target_out)]() mutable {
+                    TaskOutcome outcome;
+                    outcome.result = pdf::Engine::merge(inputs, out);
+                    outcome.output_path = std::move(out);
+                    return outcome;
+                },
+                [this](TaskOutcome&& outcome) {
+                    if (outcome.result.ok) {
+                        set_status(Strings::format(Key::MergeSavedFmt, path_to_utf8(outcome.output_path).c_str()));
+                    } else {
+                        set_status(outcome.result.error, true);
+                    }
+                }
+            );
         } else {
             set_status(Strings::get(Key::StatusCanceled));
         }
@@ -341,12 +403,27 @@ void App::render_page_ops_tab() {
         const fs::path default_out = page_ops_target_.parent_path() /
                                      utf8_to_path(path_to_utf8(page_ops_target_.stem()) + "_split.pdf");
         if (auto out_path = prompt_save_pdf(default_out)) {
-            const auto res = pdf::Engine::extract_pages(page_ops_target_, *out_path, page_ops_range_, page_ops_password_);
-            if (res.ok) {
-                set_status(Strings::format(Key::PageOpsSplitSavedFmt, path_to_utf8(*out_path).c_str()));
-            } else {
-                set_status(res.error, true);
-            }
+            fs::path in_copy = page_ops_target_;
+            fs::path out_copy = *out_path;
+            std::string range_copy = page_ops_range_;
+            std::string pass_copy = page_ops_password_;
+
+            launch_task(
+                [in = std::move(in_copy), out = std::move(out_copy),
+                 range = std::move(range_copy), pass = std::move(pass_copy)]() mutable {
+                    TaskOutcome outcome;
+                    outcome.result = pdf::Engine::extract_pages(in, out, range, pass);
+                    outcome.output_path = std::move(out);
+                    return outcome;
+                },
+                [this](TaskOutcome&& outcome) {
+                    if (outcome.result.ok) {
+                        set_status(Strings::format(Key::PageOpsSplitSavedFmt, path_to_utf8(outcome.output_path).c_str()));
+                    } else {
+                        set_status(outcome.result.error, true);
+                    }
+                }
+            );
         } else {
             set_status(Strings::get(Key::StatusCanceled));
         }
@@ -375,13 +452,28 @@ void App::render_page_ops_tab() {
         const fs::path default_out = page_ops_target_.parent_path() /
                                      utf8_to_path(path_to_utf8(page_ops_target_.stem()) + "_rotated.pdf");
         if (auto out_path = prompt_save_pdf(default_out)) {
-            const auto res = pdf::Engine::rotate_pages(
-                page_ops_target_, *out_path, page_ops_range_, kRotationAngles[rotation_index_], page_ops_password_);
-            if (res.ok) {
-                set_status(Strings::format(Key::PageOpsRotateSavedFmt, path_to_utf8(*out_path).c_str()));
-            } else {
-                set_status(res.error, true);
-            }
+            fs::path in_copy = page_ops_target_;
+            fs::path out_copy = *out_path;
+            std::string range_copy = page_ops_range_;
+            std::string pass_copy = page_ops_password_;
+            int angle = kRotationAngles[rotation_index_];
+
+            launch_task(
+                [in = std::move(in_copy), out = std::move(out_copy),
+                 range = std::move(range_copy), angle, pass = std::move(pass_copy)]() mutable {
+                    TaskOutcome outcome;
+                    outcome.result = pdf::Engine::rotate_pages(in, out, range, angle, pass);
+                    outcome.output_path = std::move(out);
+                    return outcome;
+                },
+                [this](TaskOutcome&& outcome) {
+                    if (outcome.result.ok) {
+                        set_status(Strings::format(Key::PageOpsRotateSavedFmt, path_to_utf8(outcome.output_path).c_str()));
+                    } else {
+                        set_status(outcome.result.error, true);
+                    }
+                }
+            );
         } else {
             set_status(Strings::get(Key::StatusCanceled));
         }
@@ -448,13 +540,26 @@ void App::render_permissions_tab() {
             const fs::path default_out = perm_target_.parent_path() /
                                          utf8_to_path(path_to_utf8(perm_target_.stem()) + "_unlocked.pdf");
             if (auto out_path = prompt_save_pdf(default_out)) {
-                const auto res = pdf::Engine::strip_restrictions(perm_target_, *out_path, perm_password_);
-                if (res.ok) {
-                    set_status(Strings::format(Key::PermUnlockedFmt, path_to_utf8(*out_path).c_str()));
-                    load_permission_target(*out_path);
-                } else {
-                    set_status(res.error, true);
-                }
+                fs::path in_copy = perm_target_;
+                fs::path out_copy = *out_path;
+                std::string pass_copy = perm_password_;
+
+                launch_task(
+                    [in = std::move(in_copy), out = std::move(out_copy), pass = std::move(pass_copy)]() mutable {
+                        TaskOutcome outcome;
+                        outcome.result = pdf::Engine::strip_restrictions(in, out, pass);
+                        outcome.output_path = std::move(out);
+                        return outcome;
+                    },
+                    [this](TaskOutcome&& outcome) {
+                        if (outcome.result.ok) {
+                            set_status(Strings::format(Key::PermUnlockedFmt, path_to_utf8(outcome.output_path).c_str()));
+                            load_permission_target(outcome.output_path);
+                        } else {
+                            set_status(outcome.result.error, true);
+                        }
+                    }
+                );
             } else {
                 set_status(Strings::get(Key::StatusCanceled));
             }
@@ -537,12 +642,26 @@ void App::render_metadata_tab() {
                 }
             }
 
-            const auto res = pdf::Engine::write_metadata(meta_target_, *out_path, doc_meta, meta_password_);
-            if (res.ok) {
-                set_status(Strings::format(Key::MetaSavedFmt, path_to_utf8(*out_path).c_str()));
-            } else {
-                set_status(res.error, true);
-            }
+            fs::path in_copy = meta_target_;
+            fs::path out_copy = *out_path;
+            std::string pass_copy = meta_password_;
+
+            launch_task(
+                [in = std::move(in_copy), out = std::move(out_copy),
+                 meta = std::move(doc_meta), pass = std::move(pass_copy)]() mutable {
+                    TaskOutcome outcome;
+                    outcome.result = pdf::Engine::write_metadata(in, out, meta, pass);
+                    outcome.output_path = std::move(out);
+                    return outcome;
+                },
+                [this](TaskOutcome&& outcome) {
+                    if (outcome.result.ok) {
+                        set_status(Strings::format(Key::MetaSavedFmt, path_to_utf8(outcome.output_path).c_str()));
+                    } else {
+                        set_status(outcome.result.error, true);
+                    }
+                }
+            );
         } else {
             set_status(Strings::get(Key::StatusCanceled));
         }
@@ -551,45 +670,76 @@ void App::render_metadata_tab() {
 
 void App::load_page_ops_target(const fs::path& path) {
     page_ops_target_ = path;
-    int count = 0;
-    const auto res = pdf::Engine::get_page_count(page_ops_target_, count, page_ops_password_);
-    if (res.ok) {
-        page_ops_total_pages_ = count;
-        set_status(Strings::format(Key::PageOpsSelectedFmt, path_to_utf8(page_ops_target_.filename()).c_str(), count));
-    } else {
-        page_ops_total_pages_ = 0;
-        set_status(res.error, true);
-    }
+    std::string pass_copy = page_ops_password_;
+    launch_task(
+        [path, pass = std::move(pass_copy)]() {
+            TaskOutcome outcome;
+            outcome.result = pdf::Engine::get_page_count(path, outcome.page_count, pass);
+            outcome.output_path = path;
+            return outcome;
+        },
+        [this](TaskOutcome&& outcome) {
+            if (outcome.result.ok) {
+                page_ops_total_pages_ = outcome.page_count;
+                set_status(Strings::format(Key::PageOpsSelectedFmt,
+                                           path_to_utf8(outcome.output_path.filename()).c_str(),
+                                           outcome.page_count));
+            } else {
+                page_ops_total_pages_ = 0;
+                set_status(outcome.result.error, true);
+            }
+        }
+    );
 }
 
 void App::load_permission_target(const fs::path& path) {
     perm_target_ = path;
-    const auto res = pdf::Engine::inspect_permissions(perm_target_, perm_info_, perm_password_);
-    perm_loaded_ = res.ok;
-    if (res.ok) {
-        set_status(Strings::format(Key::PermLoadedFmt, path_to_utf8(perm_target_.filename()).c_str()));
-    } else {
-        set_status(res.error, true);
-    }
+    std::string pass_copy = perm_password_;
+    launch_task(
+        [path, pass = std::move(pass_copy)]() {
+            TaskOutcome outcome;
+            outcome.result = pdf::Engine::inspect_permissions(path, outcome.perm_info, pass);
+            outcome.output_path = path;
+            return outcome;
+        },
+        [this](TaskOutcome&& outcome) {
+            perm_loaded_ = outcome.result.ok;
+            if (outcome.result.ok) {
+                perm_info_ = outcome.perm_info;
+                set_status(Strings::format(Key::PermLoadedFmt, path_to_utf8(outcome.output_path.filename()).c_str()));
+            } else {
+                set_status(outcome.result.error, true);
+            }
+        }
+    );
 }
 
 void App::load_metadata_target(const fs::path& path) {
     meta_target_ = path;
-    pdf::DocumentMetadata meta;
-    const auto res = pdf::Engine::read_metadata(meta_target_, meta, meta_password_);
-    if (!res.ok) {
-        set_status(res.error, true);
-        return;
-    }
+    std::string pass_copy = meta_password_;
+    launch_task(
+        [path, pass = std::move(pass_copy)]() {
+            TaskOutcome outcome;
+            outcome.result = pdf::Engine::read_metadata(path, outcome.metadata, pass);
+            outcome.output_path = path;
+            return outcome;
+        },
+        [this](TaskOutcome&& outcome) {
+            if (!outcome.result.ok) {
+                set_status(outcome.result.error, true);
+                return;
+            }
 
-    meta_rows_.clear();
-    for (const auto& [k, v] : meta.entries) {
-        EditableMetaRow row{};
-        copy_to_buffer(row.key.data(), row.key.size(), k);
-        copy_to_buffer(row.value.data(), row.value.size(), v);
-        meta_rows_.push_back(row);
-    }
-    set_status(Strings::format(Key::MetaLoadedFmt, path_to_utf8(meta_target_.filename()).c_str()));
+            meta_rows_.clear();
+            for (const auto& [k, v] : outcome.metadata.entries) {
+                EditableMetaRow row{};
+                copy_to_buffer(row.key.data(), row.key.size(), k);
+                copy_to_buffer(row.value.data(), row.value.size(), v);
+                meta_rows_.push_back(row);
+            }
+            set_status(Strings::format(Key::MetaLoadedFmt, path_to_utf8(outcome.output_path.filename()).c_str()));
+        }
+    );
 }
 
 std::vector<fs::path> App::prompt_open_pdfs(bool allow_multiple) {
@@ -630,6 +780,10 @@ void App::set_status(std::string msg, bool is_error) {
 }
 
 void App::on_files_dropped(int count, const char** paths) {
+    if (is_busy()) {
+        return;
+    }
+
     std::vector<fs::path> valid_pdfs;
     for (int i = 0; i < count; ++i) {
         fs::path p = utf8_to_path(paths[i]);

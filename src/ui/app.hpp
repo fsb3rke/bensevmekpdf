@@ -7,6 +7,8 @@
 
 #include <array>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <optional>
 #include <string>
 #include <vector>
@@ -25,6 +27,14 @@ enum class ActiveTool {
 struct EditableMetaRow {
     std::array<char, 64> key{};
     std::array<char, 512> value{};
+};
+
+struct TaskOutcome {
+    pdf::OperationResult result;
+    std::filesystem::path output_path;
+    int page_count = 0;
+    pdf::PermissionInfo perm_info{};
+    pdf::DocumentMetadata metadata{};
 };
 
 class App {
@@ -49,6 +59,11 @@ private:
     void load_permission_target(const std::filesystem::path& path);
     void load_metadata_target(const std::filesystem::path& path);
 
+    bool is_busy() const;
+    void poll_active_task();
+    void launch_task(std::function<TaskOutcome()> worker,
+                     std::function<void(TaskOutcome&&)> on_complete);
+
     std::vector<std::filesystem::path> prompt_open_pdfs(bool allow_multiple);
     std::optional<std::filesystem::path> prompt_save_pdf(const std::filesystem::path& default_path);
 
@@ -58,6 +73,10 @@ private:
 
     GLFWwindow* window_ = nullptr;
     ActiveTool active_tool_ = ActiveTool::Merge;
+
+    // Async background worker state (accessed strictly on main thread)
+    std::optional<std::future<TaskOutcome>> active_future_;
+    std::function<void(TaskOutcome&&)> active_completion_;
 
     // Merge state
     std::vector<std::filesystem::path> merge_files_;
