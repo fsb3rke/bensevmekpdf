@@ -17,8 +17,9 @@ namespace ui {
 
 enum class ActiveTool {
     Merge = 0,
-    Permissions = 1,
-    Metadata = 2
+    PageOps = 1,
+    Permissions = 2,
+    Metadata = 3
 };
 
 struct EditableMetaRow {
@@ -40,9 +41,11 @@ public:
 private:
     void render_frame();
     void render_merge_tab();
+    void render_page_ops_tab();
     void render_permissions_tab();
     void render_metadata_tab();
 
+    void load_page_ops_target(const std::filesystem::path& path);
     void load_permission_target(const std::filesystem::path& path);
     void load_metadata_target(const std::filesystem::path& path);
 
@@ -56,6 +59,13 @@ private:
     // Merge state
     std::vector<std::filesystem::path> merge_files_;
     char merge_output_name_[256] = "merged.pdf";
+
+    // Page operations state
+    std::filesystem::path page_ops_target_;
+    int page_ops_total_pages_ = 0;
+    char page_ops_range_[128] = "";
+    char page_ops_password_[128] = "";
+    int rotation_index_ = 0; // 0: +90, 1: -90, 2: 180
 
     // Permissions state
     std::filesystem::path perm_target_;

@@ -9,6 +9,7 @@
 #include <imgui_impl_opengl3.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -123,6 +124,11 @@ void App::render_frame() {
             render_merge_tab();
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Bol & Dondur")) {
+            active_tool_ = ActiveTool::PageOps;
+            render_page_ops_tab();
+            ImGui::EndTabItem();
+        }
         if (ImGui::BeginTabItem("Izinler & Kilit Ac")) {
             active_tool_ = ActiveTool::Permissions;
             render_permissions_tab();
@@ -209,6 +215,75 @@ void App::render_merge_tab() {
         }
     }
     ImGui::EndDisabled();
+}
+
+void App::render_page_ops_tab() {
+    ImGui::Spacing();
+    if (page_ops_target_.empty()) {
+        ImGui::TextDisabled("Sayfalarini bolmek veya dondurmek icin bir PDF surukleyin.");
+        return;
+    }
+
+    ImGui::Text("Secili Dosya: %s (%d sayfa)",
+                page_ops_target_.filename().string().c_str(),
+                page_ops_total_pages_);
+    ImGui::Spacing();
+
+    ImGui::SetNextItemWidth(280.0f);
+    ImGui::InputTextWithHint("Sayfa Araligi", "Orn: 1-3, 5 (Bos = Tum sayfalar)", page_ops_range_, sizeof(page_ops_range_));
+
+    ImGui::SetNextItemWidth(280.0f);
+    ImGui::InputText("Sifre (Varsa)", page_ops_password_, sizeof(page_ops_password_), ImGuiInputTextFlags_Password);
+    ImGui::SameLine();
+    if (ImGui::Button("Sayfa Sayisini Yenile")) {
+        load_page_ops_target(page_ops_target_);
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    ImGui::TextUnformatted("1. Sayfalari Ayikla (Split)");
+    ImGui::TextDisabled("Belirtilen sayfa araligini yeni bir PDF dosyasi olarak disari aktarir.");
+    ImGui::Spacing();
+    if (ImGui::Button("Secili Sayfalari Ayikla ve Kaydet", ImVec2(260.0f, 30.0f))) {
+        const fs::path out_path = page_ops_target_.parent_path() / (page_ops_target_.stem().string() + "_split.pdf");
+        const auto res = pdf::Engine::extract_pages(page_ops_target_, out_path, page_ops_range_, page_ops_password_);
+        if (res.ok) {
+            set_status("Ayiklanan sayfalar kaydedildi: " + out_path.string());
+        } else {
+            set_status("Hata: " + res.error, true);
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    ImGui::TextUnformatted("2. Sayfalari Dondur (Rotate)");
+    ImGui::TextDisabled("Belirtilen sayfalari (bos birakilirsa tum belgeyi) saat yonunde veya tersine dondurur.");
+    ImGui::Spacing();
+
+    constexpr std::array<const char*, 3> kRotationLabels = {
+        "90 Derece Saga (Saat Yonu)",
+        "90 Derece Sola (Saat Yonu Tersi)",
+        "180 Derece (Ters Cevir)"
+    };
+    constexpr std::array<int, 3> kRotationAngles = {90, -90, 180};
+
+    ImGui::SetNextItemWidth(260.0f);
+    ImGui::Combo("Dondurme Acisi", &rotation_index_, kRotationLabels.data(), static_cast<int>(kRotationLabels.size()));
+    ImGui::SameLine();
+    if (ImGui::Button("Dondur ve Kaydet", ImVec2(180.0f, 0.0f))) {
+        const fs::path out_path = page_ops_target_.parent_path() / (page_ops_target_.stem().string() + "_rotated.pdf");
+        const auto res = pdf::Engine::rotate_pages(
+            page_ops_target_, out_path, page_ops_range_, kRotationAngles[rotation_index_], page_ops_password_);
+        if (res.ok) {
+            set_status("Dondurulmus PDF kaydedildi: " + out_path.string());
+        } else {
+            set_status("Hata: " + res.error, true);
+        }
+    }
 }
 
 void App::render_permissions_tab() {
@@ -340,6 +415,19 @@ void App::render_metadata_tab() {
     }
 }
 
+void App::load_page_ops_target(const fs::path& path) {
+    page_ops_target_ = path;
+    int count = 0;
+    const auto res = pdf::Engine::get_page_count(page_ops_target_, count, page_ops_password_);
+    if (res.ok) {
+        page_ops_total_pages_ = count;
+        set_status("Yuklendi: " + page_ops_target_.filename().string() + " (" + std::to_string(count) + " sayfa)");
+    } else {
+        page_ops_total_pages_ = 0;
+        set_status("Sayfa bilgisi okunamadi: " + res.error, true);
+    }
+}
+
 void App::load_permission_target(const fs::path& path) {
     perm_target_ = path;
     const auto res = pdf::Engine::inspect_permissions(perm_target_, perm_info_, perm_password_);
@@ -395,6 +483,12 @@ void App::on_files_dropped(int count, const char** paths) {
                 merge_files_.push_back(std::move(p));
             }
             set_status(std::to_string(valid_pdfs.size()) + " dosya birlestirme listesine eklendi.");
+            break;
+
+        case ActiveTool::PageOps:
+            page_ops_password_[0] = '\0';
+            page_ops_range_[0] = '\0';
+            load_page_ops_target(valid_pdfs.front());
             break;
 
         case ActiveTool::Permissions:
