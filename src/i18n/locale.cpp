@@ -34,10 +34,11 @@ constexpr std::array<Entry, kKeyCount> kTable = {{
     {Key::BtnAddFiles,          "PDF Ekle...",                                         "Add PDFs..."},
     {Key::DialogOpenPdfTitle,   "PDF Dosyası Seç",                                     "Select PDF File"},
     {Key::DialogSavePdfTitle,   "PDF Olarak Kaydet",                                   "Save PDF As"},
-    {Key::StatusReady,          "PDF dosyalarını sürükleyin veya butonla seçin.",      "Drag and drop PDF files or select via button."},
+    {Key::StatusReady,          "PDF dosyalarını sürükleyin veya Cmd/Ctrl+O ile seçin.", "Drag and drop PDF files or press Cmd/Ctrl+O."},
     {Key::StatusProcessing,     "PDF işleniyor, lütfen bekleyin...",                   "Processing PDF, please wait..."},
     {Key::StatusNoValidPdf,     "Geçerli bir .pdf dosyası bulunamadı.",                "No valid .pdf file found."},
     {Key::StatusCanceled,       "İşlem iptal edildi.",                                 "Operation canceled."},
+    {Key::DropOverlayHint,      "PDF Dosyalarını Buraya Bırakın",                      "Drop PDF Files Here"},
 
     // Merge
     {Key::MergeEmptyHint,       "Birleştirilecek .pdf dosyalarını sürükleyin veya 'PDF Ekle...' butonunu kullanın.", "Drop .pdf files here or click 'Add PDFs...'."},

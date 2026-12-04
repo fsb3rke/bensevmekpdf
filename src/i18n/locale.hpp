@@ -35,6 +35,7 @@ enum class Key {
     StatusProcessing,
     StatusNoValidPdf,
     StatusCanceled,
+    DropOverlayHint,
 
     // Merge
     MergeEmptyHint,
