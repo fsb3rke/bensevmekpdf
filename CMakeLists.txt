@@ -15,6 +15,7 @@ find_package(OpenGL REQUIRED)
 add_executable(bensevmekpdf
     src/main.cpp
     src/core/pdf_engine.cpp
+    src/i18n/locale.cpp
     src/ui/app.cpp
 )
 
