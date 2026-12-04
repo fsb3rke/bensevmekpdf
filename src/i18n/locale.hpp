@@ -4,7 +4,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdio>
 #include <string>
+#include <utility>
 
 namespace i18n {
 
@@ -21,16 +23,20 @@ enum class Key {
     TabPermissions,
     TabMetadata,
 
-    // Common
+    // Common & Dialogs
     PasswordOptional,
     BtnClear,
     BtnSaveChanges,
+    BtnSelectFile,
+    BtnAddFiles,
+    DialogOpenPdfTitle,
+    DialogSavePdfTitle,
     StatusReady,
     StatusNoValidPdf,
+    StatusCanceled,
 
     // Merge
     MergeEmptyHint,
-    MergeOutputName,
     MergeAction,
     MergeAddedFmt,
     MergeSavedFmt,
@@ -95,25 +101,16 @@ public:
     static const char* get(Key key);
 
     template <typename... Args>
-    static std::string format(Key key, Args&&... args);
-};
-
-} // namespace i18n
-
-#include <cstdio>
-
-namespace i18n {
-
-template <typename... Args>
-std::string Strings::format(Key key, Args&&... args) {
-    const char* fmt = get(key);
-    int needed = std::snprintf(nullptr, 0, fmt, std::forward<Args>(args)...);
-    if (needed <= 0) {
-        return fmt;
+    static std::string format(Key key, Args&&... args) {
+        const char* fmt = get(key);
+        int needed = std::snprintf(nullptr, 0, fmt, std::forward<Args>(args)...);
+        if (needed <= 0) {
+            return fmt;
+        }
+        std::string out(static_cast<size_t>(needed), '\0');
+        std::snprintf(out.data(), out.size() + 1, fmt, std::forward<Args>(args)...);
+        return out;
     }
-    std::string out(static_cast<size_t>(needed), '\0');
-    std::snprintf(out.data(), out.size() + 1, fmt, std::forward<Args>(args)...);
-    return out;
-}
+};
 
 } // namespace i18n
