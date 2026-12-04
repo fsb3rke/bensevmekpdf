@@ -54,6 +54,15 @@ private:
     void render_page_ops_tab();
     void render_permissions_tab();
     void render_metadata_tab();
+    void render_drop_overlay();
+
+    void handle_shortcuts();
+    void trigger_open_for_active_tab();
+    void trigger_primary_save_for_active_tab();
+
+    void execute_merge_save();
+    void execute_unlock_save();
+    void execute_metadata_save();
 
     void load_page_ops_target(const std::filesystem::path& path);
     void load_permission_target(const std::filesystem::path& path);
@@ -70,9 +79,13 @@ private:
     void set_status(std::string msg, bool is_error = false);
     void on_files_dropped(int count, const char** paths);
     static void drop_callback(GLFWwindow* window, int count, const char** paths);
+    static void cursor_enter_callback(GLFWwindow* window, int entered);
+    static void window_focus_callback(GLFWwindow* window, int focused);
 
     GLFWwindow* window_ = nullptr;
     ActiveTool active_tool_ = ActiveTool::Merge;
+    std::optional<ActiveTool> requested_tab_;
+    bool is_drag_hovering_ = false;
 
     // Async background worker state (accessed strictly on main thread)
     std::optional<std::future<TaskOutcome>> active_future_;

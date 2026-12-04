@@ -94,6 +94,36 @@ void draw_permission_row(const char* label, bool allowed) {
     }
 }
 
+void draw_dashed_rect(ImDrawList* draw_list, ImVec2 min_pt, ImVec2 max_pt, ImU32 color, float thickness, float dash_len, float gap_len) {
+    auto draw_dashed_line = [&](ImVec2 p1, ImVec2 p2) {
+        const float dx = p2.x - p1.x;
+        const float dy = p2.y - p1.y;
+        const float total_len = std::sqrt(dx * dx + dy * dy);
+        if (total_len <= 0.001f) return;
+
+        const float ux = dx / total_len;
+        const float uy = dy / total_len;
+        float dist = 0.0f;
+        while (dist < total_len) {
+            const float seg_end = std::min(dist + dash_len, total_len);
+            draw_list->AddLine(
+                ImVec2(p1.x + ux * dist, p1.y + uy * dist),
+                ImVec2(p1.x + ux * seg_end, p1.y + uy * seg_end),
+                color,
+                thickness
+            );
+            dist += dash_len + gap_len;
+        }
+    };
+
+    const ImVec2 top_right(max_pt.x, min_pt.y);
+    const ImVec2 bottom_left(min_pt.x, max_pt.y);
+    draw_dashed_line(min_pt, top_right);
+    draw_dashed_line(top_right, max_pt);
+    draw_dashed_line(max_pt, bottom_left);
+    draw_dashed_line(bottom_left, min_pt);
+}
+
 } // namespace
 
 namespace ui {
@@ -138,6 +168,8 @@ bool App::init() {
 
     glfwSetWindowUserPointer(window_, this);
     glfwSetDropCallback(window_, &App::drop_callback);
+    glfwSetCursorEnterCallback(window_, &App::cursor_enter_callback);
+    glfwSetWindowFocusCallback(window_, &App::window_focus_callback);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -155,7 +187,7 @@ bool App::init() {
 
 void App::run() {
     while (!glfwWindowShouldClose(window_)) {
-        if (is_busy()) {
+        if (is_busy() || is_drag_hovering_) {
             glfwWaitEventsTimeout(0.016);
         } else {
             glfwPollEvents();
@@ -196,10 +228,133 @@ void App::launch_task(std::function<TaskOutcome()> worker,
     active_future_ = std::async(std::launch::async, std::move(worker));
 }
 
+void App::handle_shortcuts() {
+    if (is_busy()) {
+        return;
+    }
+
+    ImGuiIO& io = ImGui::GetIO();
+#ifdef __APPLE__
+    const bool primary_mod = io.KeySuper;
+#else
+    const bool primary_mod = io.KeyCtrl;
+#endif
+
+    if (!primary_mod) {
+        return;
+    }
+
+    // Cmd/Ctrl + O
+    if (ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+        trigger_open_for_active_tab();
+    }
+
+    // Cmd/Ctrl + S
+    if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+        trigger_primary_save_for_active_tab();
+    }
+
+    // Cmd/Ctrl + 1..4
+    if (ImGui::IsKeyPressed(ImGuiKey_1, false)) requested_tab_ = ActiveTool::Merge;
+    if (ImGui::IsKeyPressed(ImGuiKey_2, false)) requested_tab_ = ActiveTool::PageOps;
+    if (ImGui::IsKeyPressed(ImGuiKey_3, false)) requested_tab_ = ActiveTool::Permissions;
+    if (ImGui::IsKeyPressed(ImGuiKey_4, false)) requested_tab_ = ActiveTool::Metadata;
+}
+
+void App::trigger_open_for_active_tab() {
+    if (active_tool_ == ActiveTool::Merge) {
+        auto picked = prompt_open_pdfs(true);
+        if (!picked.empty()) {
+            const size_t count = picked.size();
+            for (auto& p : picked) {
+                merge_files_.push_back(std::move(p));
+            }
+            set_status(Strings::format(Key::MergeAddedFmt, count));
+        }
+        return;
+    }
+
+    auto picked = prompt_open_pdfs(false);
+    if (picked.empty()) {
+        return;
+    }
+
+    switch (active_tool_) {
+        case ActiveTool::PageOps:
+            page_ops_password_[0] = '\0';
+            page_ops_range_[0] = '\0';
+            load_page_ops_target(picked.front());
+            break;
+        case ActiveTool::Permissions:
+            perm_password_[0] = '\0';
+            load_permission_target(picked.front());
+            break;
+        case ActiveTool::Metadata:
+            meta_password_[0] = '\0';
+            load_metadata_target(picked.front());
+            break;
+        case ActiveTool::Merge:
+            break;
+    }
+}
+
+void App::trigger_primary_save_for_active_tab() {
+    switch (active_tool_) {
+        case ActiveTool::Merge:
+            if (merge_files_.size() >= 2) {
+                execute_merge_save();
+            }
+            break;
+        case ActiveTool::Permissions:
+            if (!perm_target_.empty() && perm_loaded_) {
+                execute_unlock_save();
+            }
+            break;
+        case ActiveTool::Metadata:
+            if (!meta_target_.empty()) {
+                execute_metadata_save();
+            }
+            break;
+        case ActiveTool::PageOps:
+            break;
+    }
+}
+
+void App::render_drop_overlay() {
+    if (!is_drag_hovering_ || is_busy()) {
+        return;
+    }
+
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImDrawList* draw_list = ImGui::GetForegroundDrawList();
+
+    const ImVec2 win_min = viewport->WorkPos;
+    const ImVec2 win_max(viewport->WorkPos.x + viewport->WorkSize.x,
+                         viewport->WorkPos.y + viewport->WorkSize.y);
+
+    draw_list->AddRectFilled(win_min, win_max, IM_COL32(12, 16, 24, 205));
+
+    constexpr float kMargin = 24.0f;
+    const ImVec2 box_min(win_min.x + kMargin, win_min.y + kMargin);
+    const ImVec2 box_max(win_max.x - kMargin, win_max.y - kMargin);
+    draw_list->AddRectFilled(box_min, box_max, IM_COL32(45, 115, 210, 32), 10.0f);
+    draw_dashed_rect(draw_list, box_min, box_max, IM_COL32(85, 165, 255, 235), 2.5f, 12.0f, 8.0f);
+
+    const char* title = Strings::get(Key::DropOverlayHint);
+    const ImVec2 text_size = ImGui::CalcTextSize(title);
+    const ImVec2 text_pos(
+        win_min.x + (viewport->WorkSize.x - text_size.x) * 0.5f,
+        win_min.y + (viewport->WorkSize.y - text_size.y) * 0.5f
+    );
+    draw_list->AddText(text_pos, IM_COL32(235, 245, 255, 255), title);
+}
+
 void App::render_frame() {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
+
+    handle_shortcuts();
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -224,29 +379,37 @@ void App::render_frame() {
     ImGui::SameLine();
     ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x);
 
+    auto tab_flags_for = [&](ActiveTool tool) -> ImGuiTabItemFlags {
+        if (requested_tab_.has_value() && *requested_tab_ == tool) {
+            return ImGuiTabItemFlags_SetSelected;
+        }
+        return ImGuiTabItemFlags_None;
+    };
+
     if (ImGui::BeginTabBar("MainTools")) {
-        if (ImGui::BeginTabItem(Strings::get(Key::TabMerge))) {
+        if (ImGui::BeginTabItem(Strings::get(Key::TabMerge), nullptr, tab_flags_for(ActiveTool::Merge))) {
             active_tool_ = ActiveTool::Merge;
             render_merge_tab();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem(Strings::get(Key::TabPageOps))) {
+        if (ImGui::BeginTabItem(Strings::get(Key::TabPageOps), nullptr, tab_flags_for(ActiveTool::PageOps))) {
             active_tool_ = ActiveTool::PageOps;
             render_page_ops_tab();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem(Strings::get(Key::TabPermissions))) {
+        if (ImGui::BeginTabItem(Strings::get(Key::TabPermissions), nullptr, tab_flags_for(ActiveTool::Permissions))) {
             active_tool_ = ActiveTool::Permissions;
             render_permissions_tab();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem(Strings::get(Key::TabMetadata))) {
+        if (ImGui::BeginTabItem(Strings::get(Key::TabMetadata), nullptr, tab_flags_for(ActiveTool::Metadata))) {
             active_tool_ = ActiveTool::Metadata;
             render_metadata_tab();
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
     }
+    requested_tab_.reset();
 
     ImGui::EndDisabled();
 
@@ -264,6 +427,9 @@ void App::render_frame() {
     }
 
     ImGui::End();
+
+    render_drop_overlay();
+
     ImGui::Render();
 
     int fb_w = 0, fb_h = 0;
@@ -274,6 +440,99 @@ void App::render_frame() {
 
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     glfwSwapBuffers(window_);
+}
+
+void App::execute_merge_save() {
+    if (merge_files_.size() < 2) return;
+    const fs::path default_out = merge_files_.front().parent_path() / utf8_to_path("merged.pdf");
+    if (auto out_path = prompt_save_pdf(default_out)) {
+        auto inputs_copy = merge_files_;
+        fs::path target_out = *out_path;
+        launch_task(
+            [inputs = std::move(inputs_copy), out = std::move(target_out)]() mutable {
+                TaskOutcome outcome;
+                outcome.result = pdf::Engine::merge(inputs, out);
+                outcome.output_path = std::move(out);
+                return outcome;
+            },
+            [this](TaskOutcome&& outcome) {
+                if (outcome.result.ok) {
+                    set_status(Strings::format(Key::MergeSavedFmt, path_to_utf8(outcome.output_path).c_str()));
+                } else {
+                    set_status(outcome.result.error, true);
+                }
+            }
+        );
+    } else {
+        set_status(Strings::get(Key::StatusCanceled));
+    }
+}
+
+void App::execute_unlock_save() {
+    if (perm_target_.empty()) return;
+    const fs::path default_out = perm_target_.parent_path() /
+                                 utf8_to_path(path_to_utf8(perm_target_.stem()) + "_unlocked.pdf");
+    if (auto out_path = prompt_save_pdf(default_out)) {
+        fs::path in_copy = perm_target_;
+        fs::path out_copy = *out_path;
+        std::string pass_copy = perm_password_;
+
+        launch_task(
+            [in = std::move(in_copy), out = std::move(out_copy), pass = std::move(pass_copy)]() mutable {
+                TaskOutcome outcome;
+                outcome.result = pdf::Engine::strip_restrictions(in, out, pass);
+                outcome.output_path = std::move(out);
+                return outcome;
+            },
+            [this](TaskOutcome&& outcome) {
+                if (outcome.result.ok) {
+                    set_status(Strings::format(Key::PermUnlockedFmt, path_to_utf8(outcome.output_path).c_str()));
+                    load_permission_target(outcome.output_path);
+                } else {
+                    set_status(outcome.result.error, true);
+                }
+            }
+        );
+    } else {
+        set_status(Strings::get(Key::StatusCanceled));
+    }
+}
+
+void App::execute_metadata_save() {
+    if (meta_target_.empty()) return;
+    const fs::path default_out = meta_target_.parent_path() /
+                                 utf8_to_path(path_to_utf8(meta_target_.stem()) + "_meta.pdf");
+    if (auto out_path = prompt_save_pdf(default_out)) {
+        pdf::DocumentMetadata doc_meta;
+        for (const auto& row : meta_rows_) {
+            if (row.key[0] != '\0') {
+                doc_meta.entries.emplace_back(row.key.data(), row.value.data());
+            }
+        }
+
+        fs::path in_copy = meta_target_;
+        fs::path out_copy = *out_path;
+        std::string pass_copy = meta_password_;
+
+        launch_task(
+            [in = std::move(in_copy), out = std::move(out_copy),
+             meta = std::move(doc_meta), pass = std::move(pass_copy)]() mutable {
+                TaskOutcome outcome;
+                outcome.result = pdf::Engine::write_metadata(in, out, meta, pass);
+                outcome.output_path = std::move(out);
+                return outcome;
+            },
+            [this](TaskOutcome&& outcome) {
+                if (outcome.result.ok) {
+                    set_status(Strings::format(Key::MetaSavedFmt, path_to_utf8(outcome.output_path).c_str()));
+                } else {
+                    set_status(outcome.result.error, true);
+                }
+            }
+        );
+    } else {
+        set_status(Strings::get(Key::StatusCanceled));
+    }
 }
 
 void App::render_merge_tab() {
@@ -308,14 +567,7 @@ void App::render_merge_tab() {
 
     ImGui::Spacing();
     if (ImGui::Button(Strings::get(Key::BtnAddFiles), ImVec2(140.0f, 0.0f))) {
-        auto picked = prompt_open_pdfs(true);
-        if (!picked.empty()) {
-            const size_t count = picked.size();
-            for (auto& p : picked) {
-                merge_files_.push_back(std::move(p));
-            }
-            set_status(Strings::format(Key::MergeAddedFmt, count));
-        }
+        trigger_open_for_active_tab();
     }
 
     ImGui::SameLine();
@@ -327,28 +579,7 @@ void App::render_merge_tab() {
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 210.0f);
     ImGui::BeginDisabled(merge_files_.size() < 2);
     if (ImGui::Button(Strings::get(Key::MergeAction), ImVec2(210.0f, 0.0f))) {
-        const fs::path default_out = merge_files_.front().parent_path() / utf8_to_path("merged.pdf");
-        if (auto out_path = prompt_save_pdf(default_out)) {
-            auto inputs_copy = merge_files_;
-            fs::path target_out = *out_path;
-            launch_task(
-                [inputs = std::move(inputs_copy), out = std::move(target_out)]() mutable {
-                    TaskOutcome outcome;
-                    outcome.result = pdf::Engine::merge(inputs, out);
-                    outcome.output_path = std::move(out);
-                    return outcome;
-                },
-                [this](TaskOutcome&& outcome) {
-                    if (outcome.result.ok) {
-                        set_status(Strings::format(Key::MergeSavedFmt, path_to_utf8(outcome.output_path).c_str()));
-                    } else {
-                        set_status(outcome.result.error, true);
-                    }
-                }
-            );
-        } else {
-            set_status(Strings::get(Key::StatusCanceled));
-        }
+        execute_merge_save();
     }
     ImGui::EndDisabled();
 }
@@ -356,12 +587,7 @@ void App::render_merge_tab() {
 void App::render_page_ops_tab() {
     ImGui::Spacing();
     if (ImGui::Button(Strings::get(Key::BtnSelectFile), ImVec2(140.0f, 0.0f))) {
-        auto picked = prompt_open_pdfs(false);
-        if (!picked.empty()) {
-            page_ops_password_[0] = '\0';
-            page_ops_range_[0] = '\0';
-            load_page_ops_target(picked.front());
-        }
+        trigger_open_for_active_tab();
     }
 
     if (page_ops_target_.empty()) {
@@ -483,11 +709,7 @@ void App::render_page_ops_tab() {
 void App::render_permissions_tab() {
     ImGui::Spacing();
     if (ImGui::Button(Strings::get(Key::BtnSelectFile), ImVec2(140.0f, 0.0f))) {
-        auto picked = prompt_open_pdfs(false);
-        if (!picked.empty()) {
-            perm_password_[0] = '\0';
-            load_permission_target(picked.front());
-        }
+        trigger_open_for_active_tab();
     }
 
     if (perm_target_.empty()) {
@@ -537,32 +759,7 @@ void App::render_permissions_tab() {
 
         ImGui::Spacing();
         if (ImGui::Button(Strings::get(Key::PermUnlockBtn), ImVec2(320.0f, 32.0f))) {
-            const fs::path default_out = perm_target_.parent_path() /
-                                         utf8_to_path(path_to_utf8(perm_target_.stem()) + "_unlocked.pdf");
-            if (auto out_path = prompt_save_pdf(default_out)) {
-                fs::path in_copy = perm_target_;
-                fs::path out_copy = *out_path;
-                std::string pass_copy = perm_password_;
-
-                launch_task(
-                    [in = std::move(in_copy), out = std::move(out_copy), pass = std::move(pass_copy)]() mutable {
-                        TaskOutcome outcome;
-                        outcome.result = pdf::Engine::strip_restrictions(in, out, pass);
-                        outcome.output_path = std::move(out);
-                        return outcome;
-                    },
-                    [this](TaskOutcome&& outcome) {
-                        if (outcome.result.ok) {
-                            set_status(Strings::format(Key::PermUnlockedFmt, path_to_utf8(outcome.output_path).c_str()));
-                            load_permission_target(outcome.output_path);
-                        } else {
-                            set_status(outcome.result.error, true);
-                        }
-                    }
-                );
-            } else {
-                set_status(Strings::get(Key::StatusCanceled));
-            }
+            execute_unlock_save();
         }
     }
 }
@@ -570,11 +767,7 @@ void App::render_permissions_tab() {
 void App::render_metadata_tab() {
     ImGui::Spacing();
     if (ImGui::Button(Strings::get(Key::BtnSelectFile), ImVec2(140.0f, 0.0f))) {
-        auto picked = prompt_open_pdfs(false);
-        if (!picked.empty()) {
-            meta_password_[0] = '\0';
-            load_metadata_target(picked.front());
-        }
+        trigger_open_for_active_tab();
     }
 
     if (meta_target_.empty()) {
@@ -632,39 +825,7 @@ void App::render_metadata_tab() {
 
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 220.0f);
     if (ImGui::Button(Strings::get(Key::BtnSaveChanges), ImVec2(220.0f, 0.0f))) {
-        const fs::path default_out = meta_target_.parent_path() /
-                                     utf8_to_path(path_to_utf8(meta_target_.stem()) + "_meta.pdf");
-        if (auto out_path = prompt_save_pdf(default_out)) {
-            pdf::DocumentMetadata doc_meta;
-            for (const auto& row : meta_rows_) {
-                if (row.key[0] != '\0') {
-                    doc_meta.entries.emplace_back(row.key.data(), row.value.data());
-                }
-            }
-
-            fs::path in_copy = meta_target_;
-            fs::path out_copy = *out_path;
-            std::string pass_copy = meta_password_;
-
-            launch_task(
-                [in = std::move(in_copy), out = std::move(out_copy),
-                 meta = std::move(doc_meta), pass = std::move(pass_copy)]() mutable {
-                    TaskOutcome outcome;
-                    outcome.result = pdf::Engine::write_metadata(in, out, meta, pass);
-                    outcome.output_path = std::move(out);
-                    return outcome;
-                },
-                [this](TaskOutcome&& outcome) {
-                    if (outcome.result.ok) {
-                        set_status(Strings::format(Key::MetaSavedFmt, path_to_utf8(outcome.output_path).c_str()));
-                    } else {
-                        set_status(outcome.result.error, true);
-                    }
-                }
-            );
-        } else {
-            set_status(Strings::get(Key::StatusCanceled));
-        }
+        execute_metadata_save();
     }
 }
 
@@ -780,6 +941,7 @@ void App::set_status(std::string msg, bool is_error) {
 }
 
 void App::on_files_dropped(int count, const char** paths) {
+    is_drag_hovering_ = false;
     if (is_busy()) {
         return;
     }
@@ -826,6 +988,25 @@ void App::on_files_dropped(int count, const char** paths) {
 void App::drop_callback(GLFWwindow* window, int count, const char** paths) {
     if (auto* app = static_cast<App*>(glfwGetWindowUserPointer(window))) {
         app->on_files_dropped(count, paths);
+    }
+}
+
+void App::cursor_enter_callback(GLFWwindow* window, int entered) {
+    if (auto* app = static_cast<App*>(glfwGetWindowUserPointer(window))) {
+        if (entered == GLFW_TRUE) {
+            const bool is_unfocused = (glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_FALSE);
+            app->is_drag_hovering_ = is_unfocused;
+        } else {
+            app->is_drag_hovering_ = false;
+        }
+    }
+}
+
+void App::window_focus_callback(GLFWwindow* window, int focused) {
+    if (auto* app = static_cast<App*>(glfwGetWindowUserPointer(window))) {
+        if (focused == GLFW_TRUE) {
+            app->is_drag_hovering_ = false;
+        }
     }
 }
 
