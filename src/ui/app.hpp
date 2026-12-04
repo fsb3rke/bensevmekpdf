@@ -7,8 +7,8 @@
 
 #include <array>
 #include <filesystem>
+#include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 struct GLFWwindow;
@@ -49,6 +49,9 @@ private:
     void load_permission_target(const std::filesystem::path& path);
     void load_metadata_target(const std::filesystem::path& path);
 
+    std::vector<std::filesystem::path> prompt_open_pdfs(bool allow_multiple);
+    std::optional<std::filesystem::path> prompt_save_pdf(const std::filesystem::path& default_path);
+
     void set_status(std::string msg, bool is_error = false);
     void on_files_dropped(int count, const char** paths);
     static void drop_callback(GLFWwindow* window, int count, const char** paths);
@@ -58,14 +61,13 @@ private:
 
     // Merge state
     std::vector<std::filesystem::path> merge_files_;
-    char merge_output_name_[256] = "merged.pdf";
 
     // Page operations state
     std::filesystem::path page_ops_target_;
     int page_ops_total_pages_ = 0;
     char page_ops_range_[128] = "";
     char page_ops_password_[128] = "";
-    int rotation_index_ = 0; // 0: +90, 1: -90, 2: 180
+    int rotation_index_ = 0;
 
     // Permissions state
     std::filesystem::path perm_target_;
@@ -80,7 +82,7 @@ private:
     char new_meta_key_[64] = "";
 
     // Shared status bar
-    std::string status_message_ = "PDF dosyalarini pencereye surukleyin.";
+    std::string status_message_;
     bool status_is_error_ = false;
 };
 

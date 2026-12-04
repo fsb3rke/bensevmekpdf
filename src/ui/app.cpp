@@ -8,12 +8,18 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <portable-file-dialogs.h>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996) // fs::u8path C++20 deprecation uyarisini sustur
+#endif
 
 namespace fs = std::filesystem;
 using i18n::Key;
@@ -22,11 +28,26 @@ using i18n::Strings;
 
 namespace {
 
+fs::path utf8_to_path(const std::string& utf8_str) {
+    return fs::u8path(utf8_str);
+}
+
+std::string path_to_utf8(const fs::path& p) {
+    return p.u8string();
+}
+
 bool has_pdf_extension(const fs::path& p) {
-    auto ext = p.extension().string();
+    auto ext = p.extension().u8string();
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return ext == ".pdf";
+}
+
+fs::path ensure_pdf_extension(fs::path p) {
+    if (!has_pdf_extension(p)) {
+        p += utf8_to_path(".pdf");
+    }
+    return p;
 }
 
 void copy_to_buffer(char* dst, size_t dst_size, const std::string& src) {
@@ -212,7 +233,7 @@ void App::render_merge_tab() {
     } else {
         for (size_t i = 0; i < merge_files_.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
-            const std::string line = std::to_string(i + 1) + ". " + merge_files_[i].filename().string();
+            const std::string line = std::to_string(i + 1) + ". " + path_to_utf8(merge_files_[i].filename());
             ImGui::TextUnformatted(line.c_str());
 
             ImGui::SameLine(ImGui::GetContentRegionAvail().x - 130.0f);
@@ -235,24 +256,36 @@ void App::render_merge_tab() {
     ImGui::EndChild();
 
     ImGui::Spacing();
-    ImGui::SetNextItemWidth(280.0f);
-    ImGui::InputText(Strings::get(Key::MergeOutputName), merge_output_name_, sizeof(merge_output_name_));
+    if (ImGui::Button(Strings::get(Key::BtnAddFiles), ImVec2(140.0f, 0.0f))) {
+        auto picked = prompt_open_pdfs(true);
+        if (!picked.empty()) {
+            const size_t count = picked.size();
+            for (auto& p : picked) {
+                merge_files_.push_back(std::move(p));
+            }
+            set_status(Strings::format(Key::MergeAddedFmt, count));
+        }
+    }
 
     ImGui::SameLine();
-    if (ImGui::Button(Strings::get(Key::BtnClear), ImVec2(100.0f, 0.0f))) {
+    if (ImGui::Button(Strings::get(Key::BtnClear), ImVec2(110.0f, 0.0f))) {
         merge_files_.clear();
         set_status(Strings::get(Key::StatusReady));
     }
 
-    ImGui::SameLine();
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 210.0f);
     ImGui::BeginDisabled(merge_files_.size() < 2);
-    if (ImGui::Button(Strings::get(Key::MergeAction), ImVec2(140.0f, 0.0f))) {
-        const fs::path out_path = merge_files_.front().parent_path() / merge_output_name_;
-        const auto res = pdf::Engine::merge(merge_files_, out_path);
-        if (res.ok) {
-            set_status(Strings::format(Key::MergeSavedFmt, out_path.string().c_str()));
+    if (ImGui::Button(Strings::get(Key::MergeAction), ImVec2(210.0f, 0.0f))) {
+        const fs::path default_out = merge_files_.front().parent_path() / utf8_to_path("merged.pdf");
+        if (auto out_path = prompt_save_pdf(default_out)) {
+            const auto res = pdf::Engine::merge(merge_files_, *out_path);
+            if (res.ok) {
+                set_status(Strings::format(Key::MergeSavedFmt, path_to_utf8(*out_path).c_str()));
+            } else {
+                set_status(res.error, true);
+            }
         } else {
-            set_status(res.error, true);
+            set_status(Strings::get(Key::StatusCanceled));
         }
     }
     ImGui::EndDisabled();
@@ -260,14 +293,27 @@ void App::render_merge_tab() {
 
 void App::render_page_ops_tab() {
     ImGui::Spacing();
+    if (ImGui::Button(Strings::get(Key::BtnSelectFile), ImVec2(140.0f, 0.0f))) {
+        auto picked = prompt_open_pdfs(false);
+        if (!picked.empty()) {
+            page_ops_password_[0] = '\0';
+            page_ops_range_[0] = '\0';
+            load_page_ops_target(picked.front());
+        }
+    }
+
     if (page_ops_target_.empty()) {
+        ImGui::SameLine();
         ImGui::TextDisabled("%s", Strings::get(Key::PageOpsEmptyHint));
         return;
     }
 
+    ImGui::SameLine();
     ImGui::Text(Strings::get(Key::PageOpsSelectedFmt),
-                page_ops_target_.filename().string().c_str(),
+                path_to_utf8(page_ops_target_.filename()).c_str(),
                 page_ops_total_pages_);
+    ImGui::Spacing();
+    ImGui::Separator();
     ImGui::Spacing();
 
     ImGui::SetNextItemWidth(280.0f);
@@ -291,13 +337,18 @@ void App::render_page_ops_tab() {
     ImGui::TextUnformatted(Strings::get(Key::PageOpsSplitHeader));
     ImGui::TextDisabled("%s", Strings::get(Key::PageOpsSplitDesc));
     ImGui::Spacing();
-    if (ImGui::Button(Strings::get(Key::PageOpsSplitBtn), ImVec2(260.0f, 30.0f))) {
-        const fs::path out_path = page_ops_target_.parent_path() / (page_ops_target_.stem().string() + "_split.pdf");
-        const auto res = pdf::Engine::extract_pages(page_ops_target_, out_path, page_ops_range_, page_ops_password_);
-        if (res.ok) {
-            set_status(Strings::format(Key::PageOpsSplitSavedFmt, out_path.string().c_str()));
+    if (ImGui::Button(Strings::get(Key::PageOpsSplitBtn), ImVec2(280.0f, 30.0f))) {
+        const fs::path default_out = page_ops_target_.parent_path() /
+                                     utf8_to_path(path_to_utf8(page_ops_target_.stem()) + "_split.pdf");
+        if (auto out_path = prompt_save_pdf(default_out)) {
+            const auto res = pdf::Engine::extract_pages(page_ops_target_, *out_path, page_ops_range_, page_ops_password_);
+            if (res.ok) {
+                set_status(Strings::format(Key::PageOpsSplitSavedFmt, path_to_utf8(*out_path).c_str()));
+            } else {
+                set_status(res.error, true);
+            }
         } else {
-            set_status(res.error, true);
+            set_status(Strings::get(Key::StatusCanceled));
         }
     }
 
@@ -320,26 +371,43 @@ void App::render_page_ops_tab() {
     ImGui::Combo(Strings::get(Key::PageOpsRotateAngle), &rotation_index_,
                  rotation_labels.data(), static_cast<int>(rotation_labels.size()));
     ImGui::SameLine();
-    if (ImGui::Button(Strings::get(Key::PageOpsRotateBtn), ImVec2(180.0f, 0.0f))) {
-        const fs::path out_path = page_ops_target_.parent_path() / (page_ops_target_.stem().string() + "_rotated.pdf");
-        const auto res = pdf::Engine::rotate_pages(
-            page_ops_target_, out_path, page_ops_range_, kRotationAngles[rotation_index_], page_ops_password_);
-        if (res.ok) {
-            set_status(Strings::format(Key::PageOpsRotateSavedFmt, out_path.string().c_str()));
+    if (ImGui::Button(Strings::get(Key::PageOpsRotateBtn), ImVec2(200.0f, 0.0f))) {
+        const fs::path default_out = page_ops_target_.parent_path() /
+                                     utf8_to_path(path_to_utf8(page_ops_target_.stem()) + "_rotated.pdf");
+        if (auto out_path = prompt_save_pdf(default_out)) {
+            const auto res = pdf::Engine::rotate_pages(
+                page_ops_target_, *out_path, page_ops_range_, kRotationAngles[rotation_index_], page_ops_password_);
+            if (res.ok) {
+                set_status(Strings::format(Key::PageOpsRotateSavedFmt, path_to_utf8(*out_path).c_str()));
+            } else {
+                set_status(res.error, true);
+            }
         } else {
-            set_status(res.error, true);
+            set_status(Strings::get(Key::StatusCanceled));
         }
     }
 }
 
 void App::render_permissions_tab() {
     ImGui::Spacing();
+    if (ImGui::Button(Strings::get(Key::BtnSelectFile), ImVec2(140.0f, 0.0f))) {
+        auto picked = prompt_open_pdfs(false);
+        if (!picked.empty()) {
+            perm_password_[0] = '\0';
+            load_permission_target(picked.front());
+        }
+    }
+
     if (perm_target_.empty()) {
+        ImGui::SameLine();
         ImGui::TextDisabled("%s", Strings::get(Key::PermEmptyHint));
         return;
     }
 
-    ImGui::Text(Strings::get(Key::PermSelectedFmt), perm_target_.filename().string().c_str());
+    ImGui::SameLine();
+    ImGui::Text(Strings::get(Key::PermSelectedFmt), path_to_utf8(perm_target_.filename()).c_str());
+    ImGui::Spacing();
+    ImGui::Separator();
     ImGui::Spacing();
 
     ImGui::SetNextItemWidth(220.0f);
@@ -376,14 +444,19 @@ void App::render_permissions_tab() {
         }
 
         ImGui::Spacing();
-        if (ImGui::Button(Strings::get(Key::PermUnlockBtn), ImVec2(300.0f, 32.0f))) {
-            const fs::path out_path = perm_target_.parent_path() / (perm_target_.stem().string() + "_unlocked.pdf");
-            const auto res = pdf::Engine::strip_restrictions(perm_target_, out_path, perm_password_);
-            if (res.ok) {
-                set_status(Strings::format(Key::PermUnlockedFmt, out_path.string().c_str()));
-                load_permission_target(out_path);
+        if (ImGui::Button(Strings::get(Key::PermUnlockBtn), ImVec2(320.0f, 32.0f))) {
+            const fs::path default_out = perm_target_.parent_path() /
+                                         utf8_to_path(path_to_utf8(perm_target_.stem()) + "_unlocked.pdf");
+            if (auto out_path = prompt_save_pdf(default_out)) {
+                const auto res = pdf::Engine::strip_restrictions(perm_target_, *out_path, perm_password_);
+                if (res.ok) {
+                    set_status(Strings::format(Key::PermUnlockedFmt, path_to_utf8(*out_path).c_str()));
+                    load_permission_target(*out_path);
+                } else {
+                    set_status(res.error, true);
+                }
             } else {
-                set_status(res.error, true);
+                set_status(Strings::get(Key::StatusCanceled));
             }
         }
     }
@@ -391,12 +464,22 @@ void App::render_permissions_tab() {
 
 void App::render_metadata_tab() {
     ImGui::Spacing();
+    if (ImGui::Button(Strings::get(Key::BtnSelectFile), ImVec2(140.0f, 0.0f))) {
+        auto picked = prompt_open_pdfs(false);
+        if (!picked.empty()) {
+            meta_password_[0] = '\0';
+            load_metadata_target(picked.front());
+        }
+    }
+
     if (meta_target_.empty()) {
+        ImGui::SameLine();
         ImGui::TextDisabled("%s", Strings::get(Key::MetaEmptyHint));
         return;
     }
 
-    ImGui::Text(Strings::get(Key::MetaSelectedFmt), meta_target_.filename().string().c_str());
+    ImGui::SameLine();
+    ImGui::Text(Strings::get(Key::MetaSelectedFmt), path_to_utf8(meta_target_.filename()).c_str());
     ImGui::Spacing();
 
     ImGui::BeginChild("MetaTableRegion", ImVec2(0.0f, -120.0f), ImGuiChildFlags_Borders);
@@ -442,21 +525,26 @@ void App::render_metadata_tab() {
         new_meta_key_[0] = '\0';
     }
 
-    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 210.0f);
-    if (ImGui::Button(Strings::get(Key::BtnSaveChanges), ImVec2(210.0f, 0.0f))) {
-        pdf::DocumentMetadata doc_meta;
-        for (const auto& row : meta_rows_) {
-            if (row.key[0] != '\0') {
-                doc_meta.entries.emplace_back(row.key.data(), row.value.data());
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 220.0f);
+    if (ImGui::Button(Strings::get(Key::BtnSaveChanges), ImVec2(220.0f, 0.0f))) {
+        const fs::path default_out = meta_target_.parent_path() /
+                                     utf8_to_path(path_to_utf8(meta_target_.stem()) + "_meta.pdf");
+        if (auto out_path = prompt_save_pdf(default_out)) {
+            pdf::DocumentMetadata doc_meta;
+            for (const auto& row : meta_rows_) {
+                if (row.key[0] != '\0') {
+                    doc_meta.entries.emplace_back(row.key.data(), row.value.data());
+                }
             }
-        }
 
-        const fs::path out_path = meta_target_.parent_path() / (meta_target_.stem().string() + "_meta.pdf");
-        const auto res = pdf::Engine::write_metadata(meta_target_, out_path, doc_meta, meta_password_);
-        if (res.ok) {
-            set_status(Strings::format(Key::MetaSavedFmt, out_path.string().c_str()));
+            const auto res = pdf::Engine::write_metadata(meta_target_, *out_path, doc_meta, meta_password_);
+            if (res.ok) {
+                set_status(Strings::format(Key::MetaSavedFmt, path_to_utf8(*out_path).c_str()));
+            } else {
+                set_status(res.error, true);
+            }
         } else {
-            set_status(res.error, true);
+            set_status(Strings::get(Key::StatusCanceled));
         }
     }
 }
@@ -467,7 +555,7 @@ void App::load_page_ops_target(const fs::path& path) {
     const auto res = pdf::Engine::get_page_count(page_ops_target_, count, page_ops_password_);
     if (res.ok) {
         page_ops_total_pages_ = count;
-        set_status(Strings::format(Key::PageOpsSelectedFmt, page_ops_target_.filename().string().c_str(), count));
+        set_status(Strings::format(Key::PageOpsSelectedFmt, path_to_utf8(page_ops_target_.filename()).c_str(), count));
     } else {
         page_ops_total_pages_ = 0;
         set_status(res.error, true);
@@ -479,7 +567,7 @@ void App::load_permission_target(const fs::path& path) {
     const auto res = pdf::Engine::inspect_permissions(perm_target_, perm_info_, perm_password_);
     perm_loaded_ = res.ok;
     if (res.ok) {
-        set_status(Strings::format(Key::PermLoadedFmt, perm_target_.filename().string().c_str()));
+        set_status(Strings::format(Key::PermLoadedFmt, path_to_utf8(perm_target_.filename()).c_str()));
     } else {
         set_status(res.error, true);
     }
@@ -501,7 +589,39 @@ void App::load_metadata_target(const fs::path& path) {
         copy_to_buffer(row.value.data(), row.value.size(), v);
         meta_rows_.push_back(row);
     }
-    set_status(Strings::format(Key::MetaLoadedFmt, meta_target_.filename().string().c_str()));
+    set_status(Strings::format(Key::MetaLoadedFmt, path_to_utf8(meta_target_.filename()).c_str()));
+}
+
+std::vector<fs::path> App::prompt_open_pdfs(bool allow_multiple) {
+    const auto opt = allow_multiple ? pfd::opt::multiselect : pfd::opt::none;
+    auto selection = pfd::open_file(
+        Strings::get(Key::DialogOpenPdfTitle),
+        "",
+        {"PDF Dosyalari (.pdf)", "*.pdf"},
+        opt
+    ).result();
+
+    std::vector<fs::path> valid;
+    for (const auto& item : selection) {
+        fs::path p = utf8_to_path(item);
+        if (fs::is_regular_file(p) && has_pdf_extension(p)) {
+            valid.push_back(std::move(p));
+        }
+    }
+    return valid;
+}
+
+std::optional<fs::path> App::prompt_save_pdf(const fs::path& default_path) {
+    auto chosen = pfd::save_file(
+        Strings::get(Key::DialogSavePdfTitle),
+        path_to_utf8(default_path),
+        {"PDF Dosyalari (.pdf)", "*.pdf"}
+    ).result();
+
+    if (chosen.empty()) {
+        return std::nullopt;
+    }
+    return ensure_pdf_extension(utf8_to_path(chosen));
 }
 
 void App::set_status(std::string msg, bool is_error) {
@@ -512,7 +632,7 @@ void App::set_status(std::string msg, bool is_error) {
 void App::on_files_dropped(int count, const char** paths) {
     std::vector<fs::path> valid_pdfs;
     for (int i = 0; i < count; ++i) {
-        fs::path p(paths[i]);
+        fs::path p = utf8_to_path(paths[i]);
         if (fs::is_regular_file(p) && has_pdf_extension(p)) {
             valid_pdfs.push_back(std::move(p));
         }
@@ -556,3 +676,7 @@ void App::drop_callback(GLFWwindow* window, int count, const char** paths) {
 }
 
 } // namespace ui
+
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
