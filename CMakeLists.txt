@@ -12,7 +12,13 @@ find_package(glfw3 CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(OpenGL REQUIRED)
 
-add_executable(bensevmekpdf src/main.cpp)
+add_executable(bensevmekpdf
+    src/main.cpp
+    src/core/pdf_engine.cpp
+    src/ui/app.cpp
+)
+
+target_include_directories(bensevmekpdf PRIVATE src)
 
 target_link_directories(bensevmekpdf PRIVATE
     "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/lib"
