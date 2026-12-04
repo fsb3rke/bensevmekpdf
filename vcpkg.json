@@ -4,9 +4,10 @@
   "dependencies": [
     "qpdf",
     "glfw3",
+    "portable-file-dialogs",
     {
       "name": "imgui",
-      "features": ["glfw-binding", "opengl3-binding", "docking-experimental"]
+      "features": ["glfw-binding", "opengl3-binding"]
     }
   ]
 }

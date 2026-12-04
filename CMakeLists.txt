@@ -11,6 +11,7 @@ find_package(ZLIB REQUIRED)
 find_package(glfw3 CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(OpenGL REQUIRED)
+find_path(PORTABLE_FILE_DIALOGS_INCLUDE_DIRS "portable-file-dialogs.h" REQUIRED)
 
 add_executable(bensevmekpdf
     src/main.cpp
@@ -19,7 +20,10 @@ add_executable(bensevmekpdf
     src/ui/app.cpp
 )
 
-target_include_directories(bensevmekpdf PRIVATE src)
+target_include_directories(bensevmekpdf PRIVATE
+    src
+    ${PORTABLE_FILE_DIALOGS_INCLUDE_DIRS}
+)
 
 target_link_directories(bensevmekpdf PRIVATE
     "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/lib"
