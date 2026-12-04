@@ -1,82 +1,95 @@
 # BenSevmekPDF
 
-**BenSevmekPDF**, tamamen çevrimdışı çalışan, hafif ve çapraz platform (macOS & Windows) destekli bir masaüstü PDF araç kutusudur. Dosyalarınızı herhangi bir sunucuya yüklemeden yerel makinenizde birleştirmenizi, bölmenizi, döndürmenizi, izin kısıtlamalarını kaldırmanızı ve metadata bilgilerini düzenlemenizi sağlar.
+**BenSevmekPDF**, tamamen çevrimdışı (offline) çalışan, hafif, çapraz platform (macOS & Windows) destekli modern bir C++ masaüstü PDF araç kutusudur. Dosyalarınızı hiçbir sunucuya yüklemeden yerel donanımınızda hızlı ve güvenli şekilde düzenlemenizi sağlar.
+
+---
 
 ## Özellikler
 
-- **PDF Birleştirme (Merge):** Birden fazla PDF dosyasını sürükle-bırak veya yerel dosya seçici ile kuyruğa ekleme, sıralamayı değiştirme ve tek dosya olarak birleştirme.
-- **Sayfa Ayıklama ve Döndürme (Split & Rotate):** `1-3, 5, 8-10` formatında sayfa aralıkları belirterek belirli sayfaları yeni PDF olarak dışarı aktarma veya sayfaları 90° sağa, 90° sola ya da 180° döndürme.
-- **İzin Denetimi ve Kilit Kaldırma (Permissions & Unlock):** Yazdırma, içerik düzenleme, üzerine çizim/yorum ekleme (annotate), metin kopyalama ve sayfa birleştirme izinlerini tablo halinde görüntüleme ve kısıtlamasız kopya üretme.
-- **Metadata Düzenleyici:** PDF `/Info` sözlüğündeki standart (`Title`, `Author`, `Subject`, `Keywords`, `Creator`, `Producer`) ve özel metadata alanlarını tablo üzerinden düzenleme, yeni alan ekleme ve kaydetme.
-- **Çoklu Dil Desteği (TR / EN):** Arayüz üzerinden anlık Türkçe ve İngilizce dil geçişi.
-- **Yerel İşletim Sistemi Entegrasyonu:** Hem sürükle-bırak hem de macOS Finder / Windows Explorer yerel Dosya Aç ve Farklı Kaydet pencereleri.
+- **PDF Birleştirme (Merge):** Birden fazla PDF dosyasını sürükle-bırak veya dosya seçici ile sıraya ekleyin, sıralamayı değiştirin ve tek bir PDF olarak birleştirin.
+- **Sayfa Ayıklama ve Döndürme (Split & Rotate):** Belirlediğiniz sayfa aralıklarını (ör. `1-3, 5`) yeni bir belge olarak ayıklayın veya seçili/tüm sayfaları saat yönünde (`90°`), saat yönü tersine (`-90°`) ya da `180°` döndürün.
+- **İzin Denetimi ve Kilit Açma (Permissions & Unlock):** PDF üzerindeki yazdırma, düzenleme, metin kopyalama ve sayfa birleştirme kısıtlamalarını inceleyin ve sahip/kullanıcı kısıtlamalarını kaldırarak yeni bir dosya kaydedin.
+- **Metadata Görüntüleme ve Düzenleme:** Belge başlığı, yazar, konu, anahtar kelimeler ve özel metadata alanlarını görüntüleyin, düzenleyin, ekleyin veya silin.
+- **Asenkron İşlem Motoru (Non-Blocking UI):** Büyük PDF işlemleri arka plan iş parçacığında (`std::async`) yürütülür; işlem sırasında arayüz donmaz ve alt durum çubuğunda ilerleme göstergesi görünür.
+- **Sürükle-Bırak Vurgusu ve Klavye Kısayolları:** Pencere üzerine dosya sürüklenirken görsel bırakma alanı vurgusu gösterilir; Türkçe/İngilizce anlık dil değiştirme (`TR | EN`) ve tam UTF-8 dosya yolu desteği sunulur.
 
-## Mimari Yapı
+---
 
-Proje, iş mantığını grafik arayüz ve işletim sistemi bağımlılıklarından tamamen izole edecek şekilde katmanlandırılmıştır:
+## İndirme ve Kurulum (GitHub Releases)
 
-```text
-bensevmekpdf/
-├── CMakeLists.txt
-├── vcpkg.json
-└── src/
-    ├── core/
-    │   ├── pdf_engine.hpp   # Arayüzden bağımsız çekirdek PDF API'si
-    │   └── pdf_engine.cpp   # qpdf tabanlı PDF manipülasyon motoru
-    ├── i18n/
-    │   ├── locale.hpp       # Derleme zamanı denetimli çeviri anahtarları
-    │   └── locale.cpp       # TR / EN yerelleştirme tablosu
-    ├── ui/
-    │   ├── app.hpp          # Uygulama durumu ve pencere yönetimi
-    │   └── app.cpp          # Dear ImGui arayüzü ve yerel diyalog entegrasyonu
-    └── main.cpp
-```
+Derleme yapmadan doğrudan kullanmak için **[GitHub Releases](https://github.com/fsb3rke/bensevmekpdf/releases)** sayfasından işletim sisteminize uygun paketi indirebilirsiniz:
 
-## Kullanılan Teknolojiler
+### Windows (x64)
+1. [Releases](https://github.com/fsb3rke/bensevmekpdf/releases) sayfasından **`bensevmekpdf-windows-x64.zip`** arşivini indirin ve bir klasöre çıkarın.
+2. Klasör içerisindeki **`bensevmekpdf.exe`** dosyasını çalıştırın (gerekli tüm `.dll` bağımlılıkları paket içerisinde yer alır).
 
-- **Dil:** C++17
-- **PDF Motoru:** [qpdf](https://github.com/qpdf/qpdf)
-- **Arayüz & Pencere Yönetimi:** [Dear ImGui](https://github.com/ocornut/imgui) + [GLFW](https://github.com/glfw/glfw) (OpenGL 3.2 Core)
-- **Yerel Dosya Diyalogları:** [portable-file-dialogs](https://github.com/samhocevar/portable-file-dialogs)
-- **Derleme & Paket Yönetimi:** CMake + Ninja + [vcpkg](https://github.com/microsoft/vcpkg)
+### macOS (Apple Silicon - arm64)
+1. [Releases](https://github.com/fsb3rke/bensevmekpdf/releases) sayfasından **`bensevmekpdf-macos-arm64.zip`** arşivini indirin ve açın.
+2. Uygulama Apple geliştirici sertifikasıyla imzalanmadığı için ilk çalıştırmada Terminal üzerinden karantina işaretini kaldırıp başlatın:
+   ```bash
+   chmod +x bensevmekpdf
+   xattr -dr com.apple.quarantine bensevmekpdf
+   ./bensevmekpdf
+   ```
 
-## Kurulum ve Derleme
+---
+
+## Klavye Kısayolları
+
+| Kısayol | İşlev |
+| :--- | :--- |
+| `Cmd / Ctrl + O` | Aktif sekme için dosya seçme penceresini açar |
+| `Cmd / Ctrl + S` | Aktif sekmedeki birleştirme, kilit açma veya metadata kaydetme işlemini başlatır |
+| `Cmd / Ctrl + 1..4` | Sekmeler arasında hızlı geçiş sağlar (`1`: Birleştir, `2`: Böl & Döndür, `3`: İzinler, `4`: Metadata) |
+
+---
+
+## Kaynak Koddan Derleme
 
 ### Gereksinimler
-- C++17 destekli bir derleyici (Apple Clang, MSVC veya GCC)
-- [CMake](https://cmake.org/) (>= 3.21) ve [Ninja](https://ninja-build.org/)
-- [vcpkg](https://github.com/microsoft/vcpkg) (`VCPKG_ROOT` ortam değişkeni tanımlı olmalıdır)
+- **C++17** uyumlu derleyici (Apple Clang, MSVC veya GCC)
+- **CMake** (3.20+) ve **Ninja**
+- **vcpkg** paket yöneticisi (`qpdf`, `glfw3`, `imgui`, `portable-file-dialogs`)
 
-### macOS / Linux Derleme Adımları
-
+### Derleme Adımları
 ```bash
 git clone [https://github.com/fsb3rke/bensevmekpdf.git](https://github.com/fsb3rke/bensevmekpdf.git)
 cd bensevmekpdf
 
-cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
-cmake --build build
+cmake -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake"
 
+cmake --build build
 ./build/bensevmekpdf
 ```
 
-### Windows (PowerShell) Derleme Adımları
+---
 
-```powershell
-git clone [https://github.com/fsb3rke/bensevmekpdf.git](https://github.com/fsb3rke/bensevmekpdf.git)
-cd bensevmekpdf
+## Teknoloji Yığını
 
-cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
-cmake --build build --config Release
+- **Dil & Derleme:** C++17, CMake, vcpkg (Manifest Mode)
+- **PDF Motoru:** [qpdf](https://github.com/qpdf/qpdf)
+- **Arayüz & Pencere Yönetimi:** [Dear ImGui](https://github.com/ocornut/imgui), GLFW, OpenGL 3.2
+- **Yerel Dosya Diyalogları:** [portable-file-dialogs](https://github.com/samhocevar/portable-file-dialogs)
 
-.\build\bensevmekpdf.exe
-```
+---
 
-## Yol Haritası
+## Yol Haritası (Roadmap)
 
-- [x] PDF birleştirme ve sıralama
-- [x] Sayfa aralığı ayrıştırma, bölme ve döndürme
-- [x] PDF izin analizi ve kısıtlama kaldırma
-- [x] Metadata görüntüleme ve düzenleme
-- [x] Türkçe / İngilizce dil desteği ve yerel dosya pencereleri
-- [ ] GitHub Actions ile otomatik macOS ve Windows Release paketleme
-- [ ] Uzun süren PDF işlemleri için asenkron iş parçacığı (worker thread) desteği
+- [x] PDF birleştirme, sayfa ayıklama ve döndürme çekirdeği (`qpdf`)
+- [x] PDF izin denetimi, kısıtlama kaldırma ve metadata düzenleyici
+- [x] Türkçe / İngilizce (TR / EN) çoklu dil desteği
+- [x] Yerel işletim sistemi dosya açma/kaydetme pencereleri ve Windows UTF-8 yol desteği
+- [x] Büyük PDF dosyaları için `std::async` / `std::future` tabanlı asenkron iş parçacığı yönetimi ve ilerleme göstergesi
+- [x] Sürükle-bırak görsel bırakma alanı vurgusu ve klavye kısayolları (`Cmd/Ctrl + O/S/1-4`)
+- [x] GitHub Actions üzerinden otomatik çapraz platform (macOS & Windows) derleme ve GitHub Releases dağıtımı
+- [ ] Sayfa küçük resmi (thumbnail) önizleme ve görsel sayfa sıralama
+- [ ] PDF sıkıştırma ve görüntü optimizasyonu seçenekleri
+- [ ] Görüntü dosyalarını (PNG/JPG) PDF'e dönüştürme aracı
+
+---
+
+## Lisans
+
+Bu proje açık kaynak olarak geliştirilmektedir. Ayrıntılar için depo içerisindeki lisans dosyasına göz atabilirsiniz.
