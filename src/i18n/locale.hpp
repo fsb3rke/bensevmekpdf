@@ -32,6 +32,7 @@ enum class Key {
     DialogOpenPdfTitle,
     DialogSavePdfTitle,
     StatusReady,
+    StatusProcessing,
     StatusNoValidPdf,
     StatusCanceled,
 

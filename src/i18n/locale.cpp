@@ -35,6 +35,7 @@ constexpr std::array<Entry, kKeyCount> kTable = {{
     {Key::DialogOpenPdfTitle,   "PDF Dosyası Seç",                                     "Select PDF File"},
     {Key::DialogSavePdfTitle,   "PDF Olarak Kaydet",                                   "Save PDF As"},
     {Key::StatusReady,          "PDF dosyalarını sürükleyin veya butonla seçin.",      "Drag and drop PDF files or select via button."},
+    {Key::StatusProcessing,     "PDF işleniyor, lütfen bekleyin...",                   "Processing PDF, please wait..."},
     {Key::StatusNoValidPdf,     "Geçerli bir .pdf dosyası bulunamadı.",                "No valid .pdf file found."},
     {Key::StatusCanceled,       "İşlem iptal edildi.",                                 "Operation canceled."},
 
