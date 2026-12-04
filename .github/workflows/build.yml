@@ -35,6 +35,12 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Setup MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Expose GitHub Actions Cache to vcpkg
         uses: actions/github-script@v7
         with:
@@ -47,10 +53,6 @@ jobs:
         with:
           vcpkgDirectory: "${{ github.workspace }}/vcpkg"
           runVcpkgInstall: false
-
-      - name: Install Ninja (Windows)
-        if: runner.os == 'Windows'
-        run: choco install ninja -y --no-progress
 
       - name: Configure CMake
         run: >
