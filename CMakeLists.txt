@@ -47,3 +47,8 @@ endif()
 if(WIN32)
     target_compile_definitions(bensevmekpdf PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
+
+if(APPLE)
+    target_sources(bensevmekpdf PRIVATE src/ui/file_dialog_mac.mm)
+    target_link_libraries(bensevmekpdf PRIVATE "-framework Cocoa")
+endif()

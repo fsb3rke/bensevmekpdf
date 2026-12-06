@@ -135,6 +135,13 @@ void draw_dashed_rect(ImDrawList* draw_list, ImVec2 min_pt, ImVec2 max_pt, ImU32
 
 } // namespace
 
+#ifdef __APPLE__
+namespace ui::mac_dialog {
+std::vector<fs::path> open_pdfs(const std::string& title, bool allow_multiple);
+std::optional<fs::path> save_pdf(const std::string& title, const fs::path& default_path);
+}
+#endif
+
 namespace ui {
 
 App::~App() {
@@ -450,6 +457,9 @@ void App::render_frame() {
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     glfwSwapBuffers(window_);
 }
+
+// TODO: theres a problem with execute commands
+// always returns set_status(Strings::get(Key::StatusCanceled)); callback.
 
 void App::execute_merge_save() {
     if (merge_files_.size() < 2) return;
@@ -913,6 +923,16 @@ void App::load_metadata_target(const fs::path& path) {
 }
 
 std::vector<fs::path> App::prompt_open_pdfs(bool allow_multiple) {
+#ifdef __APPLE__
+    auto selection = mac_dialog::open_pdfs(Strings::get(Key::DialogOpenPdfTitle), allow_multiple);
+    std::vector<fs::path> valid;
+    for (auto& p : selection) {
+        if (fs::is_regular_file(p) && has_pdf_extension(p)) {
+            valid.push_back(std::move(p));
+        }
+    }
+    return valid;
+#else
     const auto opt = allow_multiple ? pfd::opt::multiselect : pfd::opt::none;
     auto selection = pfd::open_file(
         Strings::get(Key::DialogOpenPdfTitle),
@@ -929,9 +949,17 @@ std::vector<fs::path> App::prompt_open_pdfs(bool allow_multiple) {
         }
     }
     return valid;
+#endif
 }
 
 std::optional<fs::path> App::prompt_save_pdf(const fs::path& default_path) {
+#ifdef __APPLE__
+    auto chosen = mac_dialog::save_pdf(Strings::get(Key::DialogSavePdfTitle), default_path);
+    if (!chosen.has_value()) {
+        return std::nullopt;
+    }
+    return ensure_pdf_extension(*chosen);
+#else
     auto chosen = pfd::save_file(
         Strings::get(Key::DialogSavePdfTitle),
         path_to_utf8(default_path),
@@ -942,6 +970,7 @@ std::optional<fs::path> App::prompt_save_pdf(const fs::path& default_path) {
         return std::nullopt;
     }
     return ensure_pdf_extension(utf8_to_path(chosen));
+#endif
 }
 
 void App::set_status(std::string msg, bool is_error) {
